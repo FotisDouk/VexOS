@@ -1,4 +1,4 @@
-# kernel-test
+# VexOS
 
 A hobby x86_64 operating system: a hand-written BIOS bootloader (NASM) and a Rust kernel.
 
