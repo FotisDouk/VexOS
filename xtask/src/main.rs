@@ -83,7 +83,7 @@ fn host_tests() -> Result {
     Ok(())
 }
 
-const HOST_TESTED: &[&str] = &["kfs", "vasm", "bmp"];
+const HOST_TESTED: &[&str] = &["kfs", "vasm", "bmp", "gfx"];
 
 fn build(kind: Kind, fresh: bool) -> Result<PathBuf> {
     let root = root();

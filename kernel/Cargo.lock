@@ -7,10 +7,15 @@ name = "bmp"
 version = "0.1.0"
 
 [[package]]
+name = "gfx"
+version = "0.1.0"
+
+[[package]]
 name = "kernel"
 version = "0.1.0"
 dependencies = [
  "bmp",
+ "gfx",
  "kfs",
  "vasm",
 ]
