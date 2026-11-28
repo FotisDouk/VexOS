@@ -198,6 +198,15 @@ pub fn bar_action(zones: &[BarZone], col: usize, foreground: usize, home: usize,
     }
 }
 
+/// Which entries of an Alt+Tab list of `len` the overlay shows with `room` rows, entry `at`
+/// selected: (first, count). The selected entry is always shown, near the middle when the list
+/// is long. Pure.
+pub fn switcher_window(len: usize, at: usize, room: usize) -> (usize, usize) {
+    let shown = len.min(room.max(1));
+    let first = at.saturating_sub(shown / 2).min(len - shown);
+    (first, shown)
+}
+
 /// Called by `input::pump` for every key: takes the desktop's hotkeys.
 pub fn intercept(key: Key, from_keyboard: bool) -> bool {
     is_active() && SWITCHER.lock().key(key, from_keyboard, MANAGER.load(Ordering::Relaxed))
@@ -359,6 +368,9 @@ pub fn run() -> Result<(), CmdError> {
     MANAGER.store(me, Ordering::Relaxed);
     task::set_foreground(me);
     task::rename(me, "desktop");
+    // The manager pumps every key and mouse packet: it runs first, so a busy task cannot make
+    // the desktop lag.
+    task::set_priority(me, task::Priority::Ui);
     input::clear_queue(me);
     ACTIVE.store(true, Ordering::Release);
     console::set_desktop(true);
@@ -381,6 +393,7 @@ pub fn run() -> Result<(), CmdError> {
         task::wait_input();
     }
     manager.close_all();
+    task::set_priority(me, task::Priority::Normal);
 
     ACTIVE.store(false, Ordering::Release);
     task::set_foreground(me);
@@ -621,7 +634,9 @@ impl Manager {
         let overlay_selected = theme::attr(Item::SwitcherSelected);
         let inner = BOX_WIDTH - 2;
         let left = console::cols().saturating_sub(BOX_WIDTH) / 2;
-        let top = (console::bar_row().saturating_sub(mru.len() + 4)) / 2;
+        // With more tasks than rows, show the part of the list around the selected one.
+        let (first, shown) = switcher_window(mru.len(), at, console::bar_row().saturating_sub(4).max(1));
+        let top = (console::bar_row().saturating_sub(shown + 4)) / 2;
         let line = |text: &str, width: usize| -> Vec<u8> {
             let mut bytes: Vec<u8> = text.bytes().take(width).collect();
             bytes.resize(width, b' ');
@@ -631,13 +646,13 @@ impl Manager {
         let title = b" Switch to ";
         border[(inner - title.len()) / 2..][..title.len()].copy_from_slice(title);
         console::overlay(top, left, &[(&[0xDA], overlay), (&border, overlay), (&[0xBF], overlay)]);
-        for (i, &slot) in mru.iter().enumerate() {
+        for (i, &slot) in mru.iter().enumerate().skip(first).take(shown) {
             let text = line(&alloc::format!(" {} {}", if i == at { '>' } else { ' ' }, self.label(slot)), inner);
             let attr = if i == at { overlay_selected } else { overlay };
-            console::overlay(top + 1 + i, left, &[(&[0xB3], overlay), (&text, attr), (&[0xB3], overlay)]);
+            console::overlay(top + 1 + i - first, left, &[(&[0xB3], overlay), (&text, attr), (&[0xB3], overlay)]);
         }
         let hint = line(" Tab: next   let go of Alt: switch", inner);
-        let row = top + 1 + mru.len();
+        let row = top + 1 + shown;
         console::overlay(row, left, &[(&[0xB3], overlay), (&hint, overlay), (&[0xB3], overlay)]);
         let bottom = alloc::vec![0xC4u8; inner];
         console::overlay(row + 1, left, &[(&[0xC0], overlay), (&bottom, overlay), (&[0xD9], overlay)]);

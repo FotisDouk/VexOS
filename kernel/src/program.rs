@@ -9,8 +9,8 @@
 //! that it sees at `PROGRAM_BASE` (see `paging.rs`). All state of a running program is kept per
 //! task, indexed by the task's slot.
 //!
-//! System calls: `int 0x80` with the number in rax, arguments in rdi, rsi, rdx, r10; the result
-//! comes back in rax (negative = error). See `syscall` for the list.
+//! System calls: `int 0x80` with the number in rax, arguments in rdi, rsi, rdx, r10, r8, r9 (see
+//! `syscall_args`); the result comes back in rax (negative = error). See `syscall` for the list.
 
 use crate::input::{self, Key};
 use crate::interrupts::{self, InterruptFrame};
@@ -197,6 +197,12 @@ fn key_code(key: Key) -> u64 {
 
 const ERR: u64 = u64::MAX; // -1
 
+/// The six argument registers of a system call, in order: rdi, rsi, rdx, r10, r8, r9 (r10
+/// instead of rcx, as in the Linux ABI). No call uses the 5th and 6th yet.
+pub(crate) fn syscall_args(frame: &InterruptFrame) -> [u64; 6] {
+    [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9]
+}
+
 /// Handles `int 0x80`. Runs with interrupts as the program had them (trap gate).
 pub fn syscall(frame: &mut InterruptFrame) {
     let Some(ctx) = context() else {
@@ -208,7 +214,7 @@ pub fn syscall(frame: &mut InterruptFrame) {
         return;
     }
     let out = unsafe { &mut *ctx.out };
-    let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
+    let [a, b, c, d, _, _] = syscall_args(frame);
     let path = |ptr: u64, len: u64| -> Option<String> {
         let raw = bytes(ptr, len)?;
         Some(kfs::resolve(&ctx.cwd, core::str::from_utf8(raw).ok()?))
@@ -378,15 +384,18 @@ pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str
     match ENDING[me].load(Ordering::Relaxed) {
         x if x == Ending::Crashed as u8 => {
             let vector = CRASH_VECTOR[me].load(Ordering::Relaxed);
+            task::set_exit(task::Exit::Crashed(vector as u8));
             Err(CmdError::Message(alloc::format!("program crashed: {}", interrupts::exception_name(vector))))
         }
         x if x == Ending::Stopped as u8 => {
+            task::set_exit(task::Exit::Stopped);
             input::clear_queue(me);
             let _ = writeln!(out, "^C");
             Err("program stopped (Ctrl-C)".into())
         }
         _ => {
             let code = rax as i64;
+            task::set_exit(if code == 0 { task::Exit::Done } else { task::Exit::Code(code) });
             if code != 0 {
                 let _ = writeln!(out, "[exit code {code}]");
             }

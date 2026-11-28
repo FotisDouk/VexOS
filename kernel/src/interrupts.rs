@@ -305,7 +305,7 @@ extern "C" fn interrupt_dispatch(frame: &mut InterruptFrame) -> task::Switch {
         let irq = (frame.vector - irq_base) as u8;
         handle_irq(irq);
         program::check_break(frame);
-        let reason = if irq == pic::IRQ_TIMER { task::Reason::Tick } else { task::Reason::Irq };
+        let reason = if irq == pic::IRQ_TIMER { task::Reason::Tick } else { task::Reason::Input };
         return task::schedule(frame, reason);
     }
     if frame.vector == task::VEC_YIELD {

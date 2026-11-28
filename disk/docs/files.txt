@@ -59,8 +59,8 @@ Any file whose extension is .sys or .boot also asks before deletion.
 Limits
 ------
 * A file is at most 4 GiB in the format, but every command reads whole
-  files into the kernel heap (32 MiB at most, shared with everything
-  else), so in practice keep files to a few MiB.
+  files into the kernel heap (shared with everything else; 'mem' shows
+  its size), so in practice keep files to a few MiB.
 * Each file is stored as one contiguous run of sectors. A file needs a
   free run as long as itself, so a nearly full disk may not fit a large
   file even with enough free space in total.

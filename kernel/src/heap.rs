@@ -1,29 +1,32 @@
 //! Kernel heap: a first-fit free-list allocator over up to two physical memory regions.
 //!
-//! * The low region: the first usable memory above the kernel image, below the program slots at
-//!   64 MiB, at most 32 MiB. Every machine that boots has it.
-//! * The high region: usable memory above the last program slot (from 192 MiB), below the 4 GiB
-//!   that is identity-mapped, at most 1 GiB. Only machines with more than 192 MiB of RAM have it;
-//!   it is what makes large pictures possible. It is identity-mapped in every address space
+//! * The low region: the first usable memory above the kernel image, up to the program slots at
+//!   64 MiB (about 60 MiB on most machines). Every machine that boots has it.
+//! * The high region: the largest usable memory above the last program slot (from 192 MiB) and
+//!   below the 4 GiB that is identity-mapped. Only machines with more than 192 MiB of RAM have
+//!   it; it is what makes large pictures possible. It is identity-mapped in every address space
 //!   (the program slots only remap 64-192 MiB), and nothing else uses that memory.
 //!
 //! The free list is sorted by address and adjacent free blocks are merged on free. Every block
 //! address and size is a multiple of `BLOCK_ALIGN`, so splitting a block never leaves a fragment
 //! too small to hold a `FreeBlock` header.
+//!
+//! A failed allocation through `Box`, `vec!` or a growing `Vec` panics the kernel. Anything whose
+//! size comes from the user, a file, a picture or the screen size is allocated with `try_vec` or
+//! `try_with_capacity` instead, which return `None`.
 
 use crate::boot_info::BootInfo;
 use crate::sync::SpinLock;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::size_of;
 use core::ptr;
 
 const BLOCK_ALIGN: usize = 16;
 const PAGE: u64 = 4096;
-const MAX_HEAP_SIZE: u64 = 32 * 1024 * 1024;
 const MIN_HEAP_SIZE: u64 = 1024 * 1024;
 /// The high region starts above every program slot, used or not.
 const HIGH_START: u64 = crate::program::PROGRAM_BASE + crate::paging::MAX_SLOTS as u64 * crate::program::PROGRAM_SIZE;
-const MAX_HIGH_SIZE: u64 = 1024 * 1024 * 1024;
 /// Stage2 identity-maps only the first 4 GiB.
 const MAPPED_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 /// BootInfo, the memory map, page tables and the bounce buffer live below 1 MiB.
@@ -157,10 +160,9 @@ extern "C" {
     static __kernel_end: u8;
 }
 
-/// Puts the heap in the first usable memory region above the kernel image and below the program
-/// slots, capped at `MAX_HEAP_SIZE`, plus the largest usable region above the program slots and
-/// below the 4 GiB that is identity-mapped, capped at `MAX_HIGH_SIZE`. Panics if there is no low
-/// region.
+/// Puts the heap in the first usable memory region above the kernel image (up to the program
+/// slots), plus the largest usable region above the program slots and below the 4 GiB that is
+/// identity-mapped. Panics if there is no low region.
 pub fn init(info: &BootInfo) {
     let kernel_end = (&raw const __kernel_end as u64).next_multiple_of(PAGE);
     let floor = kernel_end.max(LOW_MEMORY_END);
@@ -177,7 +179,7 @@ pub fn init(info: &BootInfo) {
         })
         .min_by_key(|&(start, _)| start);
     let (start, end) = region.expect("no usable memory region for the kernel heap");
-    let size = (end - start).min(MAX_HEAP_SIZE);
+    let size = end - start;
 
     let high = info
         .memory_map()
@@ -186,7 +188,7 @@ pub fn init(info: &BootInfo) {
         .filter_map(|r| {
             let start = r.base.max(HIGH_START).next_multiple_of(PAGE);
             let end = r.base.saturating_add(r.length).min(MAPPED_LIMIT) / PAGE * PAGE;
-            (end >= start + MIN_HEAP_SIZE).then_some((start, (end - start).min(MAX_HIGH_SIZE)))
+            (end >= start + MIN_HEAP_SIZE).then_some((start, end - start))
         })
         .max_by_key(|&(_, size)| size);
 
@@ -206,7 +208,7 @@ pub fn stats() -> Stats {
 }
 
 /// The largest free block, in bytes: the most one allocation can get. Large allocations whose
-/// size comes from the user (pictures) check this first, because a failed allocation panics.
+/// size comes from the user (pictures) check this first, or use `try_vec`.
 pub fn largest_free() -> usize {
     let heap = ALLOCATOR.0.lock();
     let mut largest = 0;
@@ -218,4 +220,20 @@ pub fn largest_free() -> usize {
         }
     }
     largest
+}
+
+/// A vector of `len` copies of `value`, or `None` (never a panic) if the heap cannot hold it or
+/// the size overflows. For every buffer whose size comes from outside the kernel's control.
+pub fn try_vec<T: Clone>(len: usize, value: T) -> Option<Vec<T>> {
+    let mut v = try_with_capacity(len)?;
+    v.resize(len, value);
+    Some(v)
+}
+
+/// An empty vector with room for exactly `capacity` elements, or `None` if the heap cannot hold
+/// it. Pushing up to `capacity` elements never allocates again.
+pub fn try_with_capacity<T>(capacity: usize) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(capacity).ok()?;
+    Some(v)
 }

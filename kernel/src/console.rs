@@ -488,19 +488,22 @@ pub fn show_current_for_panic() {
 
 // --- Screens, for the scheduler and the desktop ---
 
-/// Gives task `slot` a new, empty screen in the theme's shell colors.
-pub fn create_screen(slot: usize) {
+/// Gives task `slot` a new, empty screen in the theme's shell colors. Returns false (and gives
+/// none) if the heap cannot hold it.
+pub fn create_screen(slot: usize) -> bool {
     if slot == task::BOOT || slot >= MAX_TASKS {
-        return;
+        return true;
     }
     let (width, height) = display::size();
-    let mut screen = Box::new(Screen::new(width, height, theme::attr(Item::Shell)));
+    let Some(screen) = Screen::try_new(width, height, theme::attr(Item::Shell)) else { return false };
+    let mut screen = Box::new(screen);
     let mut console = CONSOLE.lock();
     // The display may have changed while the screen was made.
     let (width, height) = display::size();
     let rows = console.screen_rows();
     screen.resize(width, height, rows);
     console.screens[slot] = Some(screen);
+    true
 }
 
 /// Throws away task `slot`'s screen. If it was shown, the boot task's screen is shown instead.
@@ -557,8 +560,11 @@ pub fn set_desktop(on: bool) {
 pub fn set_display(request: display::Request) -> Result<display::Mode, alloc::string::String> {
     if let display::Request::Graphics { width, height, scale } = request {
         let (cols, rows) = display::grid(width, height, scale)?;
-        // Every screen, a copy of each while it is resized, and the display's own copy.
-        let screens = 2 * (MAX_TASKS + 1) + 1;
+        // Every screen there is (the boot task's too), the copy made while one is resized, the
+        // display's own copy, and room for 8 more tasks. A task started later that does not fit
+        // is refused by `task::spawn` ("not enough memory").
+        let live = 1 + CONSOLE.lock().screens.iter().flatten().count();
+        let screens = live + 2 + 8;
         let needed = cols * rows * 2 * screens + 1024 * 1024;
         let free = crate::heap::stats().free();
         if needed > free {

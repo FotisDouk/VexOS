@@ -12,6 +12,16 @@
 //! robin) and on `int 0x81`, which tasks use to give up the CPU (`yield_now`, sleeping, waiting
 //! for input, exiting).
 //!
+//! Priorities: a task is `Normal` or `Ui` (the desktop manager, which pumps all input). A ready UI
+//! task runs before normal ones, and a keyboard or mouse IRQ that wakes it switches to it at
+//! once, so a busy program cannot make the desktop lag. It cannot starve the others: at the end
+//! of a full time slice a UI task goes behind the normal tasks, and it sleeps whenever it has
+//! nothing to do. Normal tasks share the CPU round robin.
+//!
+//! Accounting: every timer tick is counted for the task it interrupted (`Info::ticks`). When a
+//! task is freed, how it ended (`Exit`) is kept in a small table until someone collects it
+//! (`take_finished`, `take_exit`); the oldest records go first if nobody does.
+//!
 //! Why this is safe without more locking: `SpinLock` disables interrupts while it is held, so a
 //! task can only be interrupted (and switched away from) while it holds no lock. For the same
 //! reason the scheduler may take the task table's lock: whoever it interrupted cannot hold it.
@@ -25,11 +35,10 @@ use crate::sync::SpinLock;
 use crate::{console, cpu, gdt, pit};
 use alloc::boxed::Box;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-pub const MAX_TASKS: usize = 16;
+pub const MAX_TASKS: usize = 64;
 /// Kernel stack of each task (the boot task keeps the 64 KiB boot stack).
 pub const STACK_SIZE: usize = 64 * 1024;
 /// The boot task's slot.
@@ -50,6 +59,53 @@ pub enum State {
     Dead,
 }
 
+/// Scheduling class (see the module docs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Priority {
+    Normal,
+    /// The desktop manager: runs first, and an input IRQ switches to it at once.
+    Ui,
+}
+
+/// How a task ended: about the last program it ran, if any.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Exit {
+    /// It ended on its own and its last program (if any) returned 0.
+    Done,
+    /// Its last program ended with this non-zero exit code.
+    Code(i64),
+    /// Its last program crashed with this CPU exception.
+    Crashed(u8),
+    /// Its last program was stopped (Ctrl-C, or the task was asked to close).
+    Stopped,
+    /// It was ended at once by `kill`.
+    Killed,
+}
+
+/// A task that has ended and been freed, until someone collects it. Holds no heap memory, so
+/// an ended task gives all of its memory back at once.
+#[derive(Clone, Copy, Debug)]
+pub struct Finished {
+    pub id: u32,
+    /// The id of the task that started it.
+    pub parent: u32,
+    name: [u8; FINISHED_NAME],
+    name_len: u8,
+    pub exit: Exit,
+    /// Timer ticks it ran for.
+    pub ticks: u64,
+}
+
+/// Bytes of a task's name kept in its `Finished` record.
+const FINISHED_NAME: usize = 40;
+
+impl Finished {
+    /// The task's name, cut to `FINISHED_NAME` bytes.
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
+    }
+}
+
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 struct StackChunk([u8; 16]);
@@ -64,18 +120,44 @@ struct Task {
     /// Page tables the task runs with.
     cr3: u64,
     stack: Option<Box<[StackChunk]>>,
+    priority: Priority,
+    /// Timer ticks that interrupted this task.
+    ticks: u64,
+    /// Id of the task that spawned it.
+    parent: u32,
+    exit: Exit,
 }
 
 impl Task {
-    const EMPTY: Task = Task { id: 0, name: String::new(), state: State::Free, rsp: 0, cr3: 0, stack: None };
+    const EMPTY: Task = Task {
+        id: 0,
+        name: String::new(),
+        state: State::Free,
+        rsp: 0,
+        cr3: 0,
+        stack: None,
+        priority: Priority::Normal,
+        ticks: 0,
+        parent: 0,
+        exit: Exit::Done,
+    };
 }
 
 struct Tasks {
     slots: [Task; MAX_TASKS],
     next_id: u32,
+    /// The normal task whose turn it is when no UI task runs (it may not be ready).
+    turn: usize,
 }
 
-static TASKS: SpinLock<Tasks> = SpinLock::new(Tasks { slots: [const { Task::EMPTY }; MAX_TASKS], next_id: 1 });
+static TASKS: SpinLock<Tasks> =
+    SpinLock::new(Tasks { slots: [const { Task::EMPTY }; MAX_TASKS], next_id: 1, turn: BOOT });
+
+/// How many ended tasks are remembered until collected.
+const FINISHED_LEN: usize = MAX_TASKS;
+
+/// Ended tasks, oldest first. Only touched in normal context (`reap` and the collectors).
+static FINISHED: SpinLock<Vec<Finished>> = SpinLock::new(Vec::new());
 
 /// The running task's slot. `program.rs` reads it from assembly.
 pub static CURRENT: AtomicUsize = AtomicUsize::new(BOOT);
@@ -96,8 +178,9 @@ pub const VEC_YIELD: u64 = 0x81;
 pub enum Reason {
     /// The timer: the time slice is over.
     Tick,
-    /// Another IRQ (the keyboard): only switch if the CPU was idle.
-    Irq,
+    /// Another IRQ (the keyboard or the mouse): only switch if the CPU was idle, or to a UI task
+    /// it woke.
+    Input,
     /// The task gave up the CPU.
     Yield,
 }
@@ -120,7 +203,7 @@ pub fn init() {
         boot.state = State::Ready;
         boot.cr3 = cr3;
     }
-    let (stack, rsp) = new_stack(idle_entry as *const () as u64, 0);
+    let (stack, rsp) = new_stack(idle_entry as *const () as u64, 0).expect("no memory for the idle task");
     let mut tasks = TASKS.lock();
     let idle = &mut tasks.slots[IDLE];
     idle.name = String::from("idle");
@@ -129,6 +212,7 @@ pub fn init() {
     idle.stack = Some(stack);
     idle.rsp = rsp;
     drop(tasks);
+    FINISHED.lock().reserve_exact(FINISHED_LEN);
     RUNNING.store(true, Ordering::Release);
 }
 
@@ -139,9 +223,9 @@ extern "C" fn idle_entry(_: u64) -> ! {
 }
 
 /// Allocates a stack with an `InterruptFrame` on top that starts `entry(arg)` with interrupts
-/// enabled. Returns the stack and the stack pointer to resume.
-fn new_stack(entry: u64, arg: u64) -> (Box<[StackChunk]>, u64) {
-    let mut stack = vec![StackChunk([0; 16]); STACK_SIZE / 16].into_boxed_slice();
+/// enabled. Returns the stack and the stack pointer to resume, or `None` if the heap is full.
+fn new_stack(entry: u64, arg: u64) -> Option<(Box<[StackChunk]>, u64)> {
+    let mut stack = crate::heap::try_vec(STACK_SIZE / 16, StackChunk([0; 16]))?.into_boxed_slice();
     let top = stack.as_mut_ptr() as u64 + STACK_SIZE as u64;
     // The entry function sees a call frame: rsp + 8 is 16-aligned, with a 0 return address.
     let entry_rsp = top - 16 - 8;
@@ -174,7 +258,7 @@ fn new_stack(entry: u64, arg: u64) -> (Box<[StackChunk]>, u64) {
         (entry_rsp as *mut u64).write(0);
         (frame_addr as *mut InterruptFrame).write(frame);
     }
-    (stack, frame_addr)
+    Some((stack, frame_addr))
 }
 
 type Entry = Box<dyn FnOnce() + Send>;
@@ -187,27 +271,38 @@ extern "C" fn task_entry(arg: u64) -> ! {
 
 /// Starts a new task running `f`, with its own screen. Returns its slot.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'static str> {
+    const NO_MEMORY: &str = "not enough memory for a new task";
     reap();
     let entry: Box<Entry> = Box::new(Box::new(f));
     let arg = Box::into_raw(entry) as u64;
-    let (stack, rsp) = new_stack(task_entry as *const () as u64, arg);
+    let drop_entry = || drop(unsafe { Box::from_raw(arg as *mut Entry) });
+    let Some((stack, rsp)) = new_stack(task_entry as *const () as u64, arg) else {
+        drop_entry();
+        return Err(NO_MEMORY);
+    };
     let name = String::from(name);
     let cr3 = crate::paging::kernel_cr3();
+    let parent = id_of(current());
 
     let mut tasks = TASKS.lock();
     let Some(slot) = (0..MAX_TASKS).find(|&i| i != BOOT && i != IDLE && tasks.slots[i].state == State::Free) else {
         drop(tasks);
-        drop(unsafe { Box::from_raw(arg as *mut Entry) });
+        drop_entry();
         return Err("too many tasks");
     };
-    // Not runnable until it has a screen.
+    // Reserved, and not runnable until it has a screen. `reap` skips it: it has no stack yet.
     tasks.slots[slot].state = State::Dead;
     drop(tasks);
     BREAK[slot].store(false, Ordering::Relaxed);
     CLOSE[slot].store(false, Ordering::Relaxed);
     crate::input::clear_queue(slot);
     crate::mouse::forget(slot);
-    console::create_screen(slot);
+    if !console::create_screen(slot) {
+        TASKS.lock().slots[slot].state = State::Free;
+        drop(stack);
+        drop_entry();
+        return Err(NO_MEMORY);
+    }
 
     let mut tasks = TASKS.lock();
     let id = tasks.next_id;
@@ -218,11 +313,15 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'s
     task.rsp = rsp;
     task.cr3 = cr3;
     task.stack = Some(stack);
+    task.priority = Priority::Normal;
+    task.ticks = 0;
+    task.parent = parent;
+    task.exit = Exit::Done;
     task.state = State::Ready;
     Ok(slot)
 }
 
-/// Frees the stacks and screens of tasks that have ended.
+/// Frees the stacks and screens of tasks that have ended, and records how they ended.
 pub fn reap() {
     let current = current();
     loop {
@@ -234,13 +333,27 @@ pub fn reap() {
                     let task = &mut tasks.slots[i];
                     let stack = task.stack.take();
                     let name = core::mem::take(&mut task.name);
-                    (i, stack, name)
+                    let mut len = name.len().min(FINISHED_NAME);
+                    while !name.is_char_boundary(len) {
+                        len -= 1;
+                    }
+                    let mut finished = Finished {
+                        id: task.id,
+                        parent: task.parent,
+                        name: [0; FINISHED_NAME],
+                        name_len: len as u8,
+                        exit: task.exit,
+                        ticks: task.ticks,
+                    };
+                    finished.name[..len].copy_from_slice(&name.as_bytes()[..len]);
+                    (i, stack, name, finished)
                 })
         };
-        let Some((slot, stack, name)) = found else { break };
+        let Some((slot, stack, name, finished)) = found else { break };
         // Free outside the lock.
         drop(stack);
         drop(name);
+        record_finished(finished);
         console::remove_screen(slot);
         crate::paging::release_task(slot);
         crate::input::clear_queue(slot);
@@ -332,15 +445,11 @@ pub fn schedule(frame: *mut InterruptFrame, reason: Reason) -> Switch {
             }
         }
     }
-
-    if reason == Reason::Irq && current != IDLE && tasks.slots[current].state == State::Ready {
-        return stay;
+    if reason == Reason::Tick {
+        tasks.slots[current].ticks += 1;
     }
-    // Round robin: the next ready task after the current one; the idle task only if none.
-    let next = (1..=MAX_TASKS)
-        .map(|step| (current + step) % MAX_TASKS)
-        .find(|&i| i != IDLE && tasks.slots[i].state == State::Ready)
-        .unwrap_or(IDLE);
+
+    let next = pick(&mut tasks, current, reason);
     if next == current {
         return stay;
     }
@@ -348,6 +457,49 @@ pub fn schedule(frame: *mut InterruptFrame, reason: Reason) -> Switch {
     let task = &tasks.slots[next];
     let cr3 = if task.cr3 != cpu::read_cr3() { task.cr3 } else { 0 };
     Switch { rsp: task.rsp, cr3 }
+}
+
+/// The task to run next (see the module docs), after task `current` was interrupted for
+/// `reason`. Moves `turn` along.
+fn pick(tasks: &mut Tasks, current: usize, reason: Reason) -> usize {
+    let ready = |tasks: &Tasks, i: usize| i != IDLE && tasks.slots[i].state == State::Ready;
+    let is_ui = |tasks: &Tasks, i: usize| tasks.slots[i].priority == Priority::Ui;
+    let current_ready = ready(tasks, current);
+    let current_ui = is_ui(tasks, current);
+    let current_normal = current != IDLE && !current_ui;
+    // A ready UI task other than the current one.
+    let ui = (1..MAX_TASKS).map(|step| (current + step) % MAX_TASKS).find(|&i| ready(tasks, i) && is_ui(tasks, i));
+
+    if reason == Reason::Input && current_ready {
+        return match ui {
+            Some(i) if current_normal => {
+                // Preempted: it gets the rest of its turn after the UI task.
+                tasks.turn = current;
+                i
+            }
+            _ => current,
+        };
+    }
+    if current_normal {
+        // Its time slice is over, or it gave up the CPU: the next normal task's turn.
+        tasks.turn = (current + 1) % MAX_TASKS;
+    }
+    // A UI task that just used a whole time slice lets the normal tasks run first.
+    let ui_first = !(reason == Reason::Tick && current_ui && current_ready);
+    if let Some(i) = ui.filter(|_| ui_first) {
+        return i;
+    }
+    let turn = tasks.turn;
+    let normal = (0..MAX_TASKS).map(|step| (turn + step) % MAX_TASKS).find(|&i| ready(tasks, i) && !is_ui(tasks, i));
+    if let Some(i) = normal {
+        tasks.turn = i;
+        return i;
+    }
+    match ui {
+        Some(i) => i,
+        None if current_ready => current,
+        None => IDLE,
+    }
 }
 
 pub fn current() -> usize {
@@ -369,6 +521,8 @@ pub fn restart_ids() {
     let only_boot = (0..MAX_TASKS).all(|i| i == BOOT || i == IDLE || tasks.slots[i].state == State::Free);
     if only_boot {
         tasks.next_id = 1;
+        drop(tasks);
+        FINISHED.lock().clear();
     }
 }
 
@@ -381,6 +535,53 @@ pub fn set_cr3(cr3: u64) {
     if restore {
         cpu::sti();
     }
+}
+
+// --- Priorities and how tasks end ---
+
+pub fn set_priority(slot: usize, priority: Priority) {
+    if let Some(task) = TASKS.lock().slots.get_mut(slot) {
+        task.priority = priority;
+    }
+}
+
+/// Records how the running task's last program ended (`program::run_image`).
+pub fn set_exit(exit: Exit) {
+    TASKS.lock().slots[current()].exit = exit;
+}
+
+fn record_finished(finished: Finished) {
+    let mut table = FINISHED.lock();
+    if table.len() >= FINISHED_LEN {
+        table.remove(0);
+    }
+    // Never allocates: `init` reserved room for every record.
+    table.push(finished);
+}
+
+/// Collects the ended tasks that task `parent` (an id) started, oldest first.
+pub fn take_finished(parent: u32) -> Vec<Finished> {
+    reap();
+    let mut table = FINISHED.lock();
+    let mut taken = Vec::new();
+    table.retain(|f| {
+        if f.parent == parent {
+            taken.push(*f);
+            false
+        } else {
+            true
+        }
+    });
+    drop(table);
+    taken
+}
+
+/// Collects how the task with this id ended, if it has ended and nobody collected it yet.
+pub fn take_exit(id: u32) -> Option<Exit> {
+    reap();
+    let mut table = FINISHED.lock();
+    let at = table.iter().position(|f| f.id == id)?;
+    Some(table.remove(at).exit)
 }
 
 // --- Ctrl-C and close requests ---
@@ -425,6 +626,7 @@ pub fn kill(slot: usize) -> bool {
         return false;
     }
     task.state = State::Dead;
+    task.exit = Exit::Killed;
     true
 }
 
@@ -436,6 +638,11 @@ pub struct Info {
     pub id: u32,
     pub name: String,
     pub state: State,
+    pub priority: Priority,
+    /// Timer ticks it has run for (10 ms each).
+    pub ticks: u64,
+    /// The id of the task that started it.
+    pub parent: u32,
 }
 
 /// The tasks that exist, except the idle task, in slot order.
@@ -446,7 +653,15 @@ pub fn list() -> Vec<Info> {
         .iter()
         .enumerate()
         .filter(|&(i, t)| i != IDLE && !matches!(t.state, State::Free))
-        .map(|(slot, t)| Info { slot, id: t.id, name: t.name.clone(), state: t.state })
+        .map(|(slot, t)| Info {
+            slot,
+            id: t.id,
+            name: t.name.clone(),
+            state: t.state,
+            priority: t.priority,
+            ticks: t.ticks,
+            parent: t.parent,
+        })
         .collect()
 }
 
@@ -460,6 +675,11 @@ pub fn slot_of(id: u32) -> Option<usize> {
     (0..MAX_TASKS).find(|&i| {
         i != IDLE && tasks.slots[i].id == id && !matches!(tasks.slots[i].state, State::Free | State::Dead)
     })
+}
+
+/// Timer ticks that interrupted the idle task: the time the CPU had nothing to do.
+pub fn idle_ticks() -> u64 {
+    TASKS.lock().slots[IDLE].ticks
 }
 
 pub fn id_of(slot: usize) -> u32 {
@@ -481,4 +701,75 @@ pub fn join(slot: usize) {
     while is_alive(slot) {
         sleep_until(pit::ticks() + 1);
     }
+}
+
+/// Boot self-test of `pick` on a made-up task table: round robin, UI first, input preemption,
+/// and that neither class starves the other. Pure; panics on failure.
+pub fn check_scheduler() {
+    let mut table = Box::new(Tasks { slots: [const { Task::EMPTY }; MAX_TASKS], next_id: 1, turn: BOOT });
+    let t = &mut *table;
+    for i in [BOOT, 2, 3, 4] {
+        t.slots[i].state = State::Ready;
+    }
+    t.slots[IDLE].state = State::Ready;
+    // Normal tasks take turns on every tick.
+    assert_eq!(pick(t, 2, Reason::Tick), 3);
+    assert_eq!(pick(t, 3, Reason::Tick), 4);
+    assert_eq!(pick(t, 4, Reason::Tick), BOOT, "wraps around");
+    assert_eq!(pick(t, BOOT, Reason::Input), BOOT, "input with no UI task: stay");
+
+    // A UI task that wakes runs first; afterwards the turn goes on where it was.
+    t.slots[BOOT].priority = Priority::Ui;
+    assert_eq!(pick(t, 2, Reason::Tick), BOOT, "UI first");
+    t.slots[BOOT].state = State::Sleeping { until: u64::MAX, wake_on_input: true };
+    assert_eq!(pick(t, BOOT, Reason::Yield), 3, "after the UI task, the next normal one");
+    // Input wakes the UI task: it preempts at once, and the interrupted task resumes after it.
+    t.slots[BOOT].state = State::Ready;
+    assert_eq!(pick(t, 3, Reason::Input), BOOT, "input preempts for the UI task");
+    t.slots[BOOT].state = State::Sleeping { until: u64::MAX, wake_on_input: true };
+    assert_eq!(pick(t, BOOT, Reason::Yield), 3, "the preempted task gets the rest of its turn");
+    assert_eq!(pick(t, 3, Reason::Input), 3, "input with the UI task asleep: stay");
+    // A UI task that used a whole slice lets a normal one run, unless none is ready.
+    t.slots[BOOT].state = State::Ready;
+    assert_eq!(pick(t, BOOT, Reason::Tick), 3, "a busy UI task yields to the normal task whose turn it is");
+    for i in [2, 3, 4] {
+        t.slots[i].state = State::Sleeping { until: u64::MAX, wake_on_input: false };
+    }
+    assert_eq!(pick(t, BOOT, Reason::Tick), BOOT, "only the UI task is ready");
+    t.slots[BOOT].state = State::Sleeping { until: u64::MAX, wake_on_input: true };
+    assert_eq!(pick(t, BOOT, Reason::Yield), IDLE, "nothing ready");
+    assert_eq!(pick(t, IDLE, Reason::Input), IDLE, "idle and still nothing ready");
+    t.slots[3].state = State::Ready;
+    assert_eq!(pick(t, IDLE, Reason::Input), 3, "input wakes the CPU from idle");
+
+    // Fairness: three busy normal tasks and a UI task that wakes on every tick and goes back to
+    // sleep at once. Each normal task gets a third of the ticks, and the UI task runs every tick.
+    for i in [2, 3, 4] {
+        t.slots[i].state = State::Ready;
+    }
+    let mut runs = [0u32; 5];
+    let mut ui_runs = 0;
+    let mut running = 2;
+    for _ in 0..300 {
+        t.slots[BOOT].state = State::Ready; // the tick wakes it
+        let next = pick(t, running, Reason::Tick);
+        assert_eq!(next, BOOT, "the woken UI task runs first");
+        ui_runs += 1;
+        t.slots[BOOT].state = State::Sleeping { until: u64::MAX, wake_on_input: true };
+        running = pick(t, BOOT, Reason::Yield);
+        runs[running] += 1;
+    }
+    assert_eq!(ui_runs, 300);
+    assert_eq!(&runs[2..], &[100, 100, 100], "normal tasks share the CPU evenly");
+    // A UI task that never sleeps still lets the others run every other slice.
+    t.slots[BOOT].state = State::Ready;
+    let mut normal = 0;
+    let mut running = BOOT;
+    for _ in 0..100 {
+        running = pick(t, running, Reason::Tick);
+        if running != BOOT {
+            normal += 1;
+        }
+    }
+    assert_eq!(normal, 50, "a busy UI task must not starve the others");
 }

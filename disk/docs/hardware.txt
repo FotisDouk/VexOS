@@ -24,17 +24,17 @@ Addresses are physical; the first 4 GiB are mapped one-to-one.
                     (in VGA text mode)
   0x100000          the kernel (code, data, then its 64 KiB stack; the
                     data includes the page tables of program slots 1-7)
-  after the kernel  the kernel heap, up to 32 MiB (see 'mem'); the
+  after the kernel  the kernel heap, up to 0x4000000 (see 'mem'); the
                     stacks of tasks (64 KiB each) are taken from it
   0x4000000         program slot 0: 16 MiB, up to 0x5000000
   0x5000000         program slots 1-7, 16 MiB each, up to 0xc000000
                     (programs.txt); a slot is used only if it is RAM
   0xc000000         more kernel heap: the largest usable RAM above the
-                    program slots and below 4 GiB, up to 1 GiB
+                    program slots and below 4 GiB
 'mem' shows which ranges are usable RAM on this machine.
 
 How much RAM is needed: the system boots with 16 MiB (the heap takes
-what there is below 64 MiB, at most 32 MiB). Programs (.vex, .asm) need
+what there is below 64 MiB, about 60 MiB). Programs (.vex, .asm) need
 at least 80 MiB, because slot 0 lies at 64-80 MiB; with less, running
 one says "this machine has too little RAM to run programs", and
 everything else still works. Each 16 MiB more lets one more program run

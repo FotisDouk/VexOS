@@ -165,7 +165,10 @@ Tasks run at the same time
 --------------------------
 The tasks take turns on the processor: 100 times a second the timer
 hands it to the next task that has something to do. So a program that
-computes or loops keeps running while you work in another task. Try
+computes or loops keeps running while you work in another task. The
+desktop itself (switching, the taskbar, the home screen) goes first
+whenever it has something to do, so it reacts at once even while
+programs keep the processor busy. Try
 'clock' (/programs/clock.asm, it shows the time every second) in a
 terminal, and switch away. A task that waits for a key or sleeps uses no
 time. Only the task in front gets the keys you type.
@@ -173,8 +176,10 @@ time. Only the task in front gets the keys you type.
 Each running program has 16 MiB of memory of its own at 0x4000000 (a
 "program slot", see programs.txt), so up to 8 programs can run at once
 if the machine has RAM up to 192 MiB; with less RAM, fewer. When none is
-free, starting one more fails with "no free program memory". At most 14
-tasks can be open.
+free, starting one more fails with "no free program memory". At most 62
+tasks can be open ("too many tasks"); each needs 64 KiB of memory, and
+when there is not enough, starting one fails with "not enough memory for
+a new task".
 
 Ctrl-C and closing tasks
 ------------------------

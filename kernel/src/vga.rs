@@ -131,6 +131,12 @@ impl Screen {
         }
     }
 
+    /// Like `new`, or `None` if the heap cannot hold the cells.
+    pub fn try_new(width: usize, height: usize, attr: u8) -> Option<Self> {
+        let cells = crate::heap::try_vec(width.checked_mul(height)?, cell(b' ', attr))?;
+        Some(Self { cells, attr, ..Self::unbacked(width, height) })
+    }
+
     /// Gives an unbacked screen cells, filled with what the text display shows now.
     pub fn back(&mut self) {
         if self.cells.is_empty() {

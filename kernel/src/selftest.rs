@@ -38,6 +38,7 @@ pub fn run() {
     check("calendar arithmetic", clock_math);
     check("heap alloc and free", heap_alloc_free);
     check("heap large allocation", heap_large);
+    check("allocations that may fail", heap_fallible);
     check("keyboard scancode decoding", keyboard_decoding);
     check("serial input decoding", serial_decoding);
     check("mouse packets and events", mouse_events);
@@ -71,11 +72,17 @@ pub fn run() {
     check("keys go to a task's own queue", task_input);
     check("programs run at the same time", programs_concurrent);
     check("closing a task stops its program", close_busy_program);
+    check("scheduler priorities and turns", task::check_scheduler);
+    check("how tasks end is kept until collected", task_exits);
+    check("the task table fills up", task_limit);
+    check("a full heap refuses a new task", task_no_memory);
+    check("system call arguments", syscall_args);
     check("desktop home screen keys", desktop_home);
     check("moving desktop icons", icon_layout);
     check("desktop mouse clicks and drags", desktop_mouse);
     check("taskbar click zones", taskbar_zones);
     check("Alt+Tab switcher", switcher);
+    check("Alt+Tab list longer than the screen", switcher_list);
     check("desktop commands outside the desktop", desktop_commands);
     check("screens change size", screen_resize);
     check("text drawn as pixels", glyph_drawing);
@@ -1571,7 +1578,6 @@ fn heap_large() {
     if high_size > 0 {
         let slots_end = crate::program::PROGRAM_BASE + crate::paging::MAX_SLOTS as u64 * crate::program::PROGRAM_SIZE;
         assert!(high as u64 >= slots_end && (high + high_size) as u64 <= 1 << 32, "high heap region");
-        assert!(high_size <= 1 << 30);
         // A block bigger than the whole low region comes from the high one, and is usable.
         let size = low_size + SIZE;
         if crate::picture::fits(size) {
@@ -1972,4 +1978,138 @@ fn program_crash() {
     // Still works afterwards.
     let (result, _) = run_asm("xor eax, eax\nret", "");
     assert_eq!(result, Ok(()));
+}
+
+fn heap_fallible() {
+    let before = heap::stats().used;
+    assert!(heap::try_vec(usize::MAX / 2, 0u64).is_none(), "an overflowing size is refused");
+    let too_big = heap::largest_free().saturating_add(4096);
+    assert!(heap::try_with_capacity::<u8>(too_big).is_none(), "more than the largest free block is refused");
+    let v = heap::try_vec(1000, 7u32).expect("a small vector");
+    assert_eq!((v.len(), v.capacity(), v[999]), (1000, 1000, 7));
+    drop(v);
+    assert_eq!(heap::stats().used, before, "a refused allocation leaks nothing");
+}
+
+fn task_exits() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    task::reap();
+    drop(task::take_finished(task::id_of(task::BOOT)));
+    // A task that ends on its own, after running for at least a few ticks.
+    let slot = task::spawn("selftest exit", || {
+        let until = pit::ticks() + 3;
+        while pit::ticks() < until {
+            core::hint::spin_loop();
+        }
+    })
+    .expect("spawn");
+    let id = task::id_of(slot);
+    assert_eq!(task::take_exit(id), None, "still running");
+    assert!(task::list().iter().any(|t| t.id == id && t.parent == task::id_of(task::BOOT)), "started by the boot task");
+    task::join(slot);
+    let finished = task::take_finished(task::id_of(task::BOOT));
+    let me = finished.iter().find(|f| f.id == id).expect("the ended task is recorded");
+    assert_eq!((me.exit, me.name()), (task::Exit::Done, "selftest exit"));
+    assert!(me.ticks >= 2, "the busy task ran for {} ticks", me.ticks);
+    assert_eq!(task::take_exit(id), None, "collected only once");
+
+    // A killed task.
+    STOP.store(false, Ordering::Relaxed);
+    let slot = task::spawn("selftest killed", || {
+        while !STOP.load(Ordering::Relaxed) {
+            task::yield_now();
+        }
+    })
+    .expect("spawn");
+    let id = task::id_of(slot);
+    assert!(task::kill(slot));
+    assert_eq!(task::take_exit(id), Some(task::Exit::Killed));
+
+    // Programs: the last program's exit code, a crash vector or a stop is what the task ended with.
+    if paging::usable_slots() == 0 {
+        return;
+    }
+    let slot = task::spawn("selftest code", || drop(run_asm("_start:\n    mov eax, 7\n    ret", ""))).expect("spawn");
+    let id = task::id_of(slot);
+    task::join(slot);
+    assert_eq!(task::take_exit(id), Some(task::Exit::Code(7)));
+    let slot = task::spawn("selftest zero", || drop(run_asm("_start:\n    xor eax, eax\n    ret", ""))).expect("spawn");
+    let id = task::id_of(slot);
+    task::join(slot);
+    assert_eq!(task::take_exit(id), Some(task::Exit::Done));
+    let slot = task::spawn("selftest stopped", || drop(run_asm("_start:\n    jmp _start", ""))).expect("spawn");
+    let id = task::id_of(slot);
+    wait_for("the program to start", || program::is_running_in(slot));
+    task::close(slot);
+    task::join(slot);
+    assert_eq!(task::take_exit(id), Some(task::Exit::Stopped));
+    task::reap();
+}
+
+fn task_limit() {
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    task::reap();
+    let before = heap::stats().used;
+    RELEASE.store(false, Ordering::Relaxed);
+    let mut slots = Vec::new();
+    loop {
+        match task::spawn("selftest many", || {
+            while !RELEASE.load(Ordering::Relaxed) {
+                pit::sleep_ms(10);
+            }
+        }) {
+            Ok(slot) => slots.push(slot),
+            Err(e) => {
+                assert_eq!(e, "too many tasks");
+                break;
+            }
+        }
+    }
+    // Every slot but the boot and idle tasks', minus any other task still alive.
+    let others = task::list().len() - 1 - slots.len();
+    assert_eq!(slots.len() + others, task::MAX_TASKS - 2, "spawned {} tasks", slots.len());
+    assert!(slots.len() >= 60, "only {} tasks fit", slots.len());
+    RELEASE.store(true, Ordering::Relaxed);
+    for &slot in &slots {
+        task::join(slot);
+    }
+    drop(slots);
+    task::reap();
+    drop(task::take_finished(task::id_of(task::BOOT)));
+    assert_eq!(heap::stats().used, before, "the tasks' memory was not all freed");
+}
+
+fn task_no_memory() {
+    task::reap();
+    let before = heap::stats().used;
+    // Take every free block of 32 KiB or more (reserved, never touched), so no task stack fits.
+    let mut ballast: Vec<Vec<u8>> = heap::try_with_capacity(4096).expect("ballast list");
+    while heap::largest_free() >= 32 * 1024 && ballast.len() < ballast.capacity() {
+        let Some(block) = heap::try_with_capacity::<u8>(heap::largest_free() - 64) else { break };
+        ballast.push(block);
+    }
+    let result = task::spawn("selftest no memory", || {});
+    drop(ballast);
+    assert_eq!(result.err(), Some("not enough memory for a new task"));
+    task::reap();
+    assert_eq!(heap::stats().used, before, "a refused task leaks nothing");
+}
+
+fn syscall_args() {
+    let mut frame: interrupts::InterruptFrame = unsafe { core::mem::zeroed() };
+    (frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9, frame.rcx) = (1, 2, 3, 4, 5, 6, 99);
+    assert_eq!(program::syscall_args(&frame), [1, 2, 3, 4, 5, 6]);
+}
+
+fn switcher_list() {
+    use crate::desktop::switcher_window;
+    assert_eq!(switcher_window(3, 0, 20), (0, 3), "a short list is shown whole");
+    assert_eq!(switcher_window(62, 0, 20), (0, 20));
+    assert_eq!(switcher_window(62, 30, 20), (20, 20), "the selected entry near the middle");
+    assert_eq!(switcher_window(62, 61, 20), (42, 20), "the end of the list");
+    assert_eq!(switcher_window(5, 4, 0), (4, 1), "no room: still the selected entry");
+    for at in 0..62 {
+        let (first, shown) = switcher_window(62, at, 20);
+        assert!(first <= at && at < first + shown && first + shown <= 62);
+    }
 }
