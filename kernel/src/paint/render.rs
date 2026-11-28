@@ -18,7 +18,7 @@ use super::*;
 use crate::console;
 use crate::input;
 use crate::theme::{self, Item};
-use crate::{display, mouse, pit, vga};
+use crate::{mouse, pit, vga};
 use alloc::vec;
 
 /// The cursor blinks at this interval.
@@ -78,7 +78,7 @@ impl Paint {
             status: theme::attr(Item::EditorStatus),
             palette: theme::current().palette,
         };
-        self.set_screen(console::cols(), console::rows(), display::is_graphics(), display::cell_px());
+        self.set_screen(console::cols(), console::rows(), console::has_pixels(), console::cell_px());
     }
 
     /// Runs until the user quits (Ctrl-Q) or the task is closed, then clears the screen like the
@@ -92,15 +92,15 @@ impl Paint {
         let mut generation = u64::MAX;
         let mut blink_due = pit::uptime_ms() + BLINK_MS;
         'run: loop {
-            if display::generation() != generation {
-                generation = display::generation();
+            if console::generation() != generation {
+                generation = console::generation();
                 self.refit();
             }
             // Recorded before drawing: a screen shown meanwhile is noticed at the next wait.
             let seen = (console::shows(), generation);
             self.draw(&grab);
             let key = input::read_key_until(|| {
-                console::shows() != seen.0 || display::generation() != seen.1 || pit::uptime_ms() >= blink_due
+                console::shows() != seen.0 || console::generation() != seen.1 || pit::uptime_ms() >= blink_due
             });
             match key {
                 Some(key) => {

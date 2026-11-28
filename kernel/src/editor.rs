@@ -8,7 +8,7 @@
 use crate::console::{self, Style};
 use crate::input::{self, Key};
 use crate::theme::{self, Item};
-use crate::{display, fs};
+use crate::fs;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -30,7 +30,7 @@ pub struct Editor {
     /// The screen's size: rows of text (the status bar is below them) and columns.
     text_rows: usize,
     width: usize,
-    /// `display::generation` when the screen was last drawn in full.
+    /// `console::generation` when the screen was last drawn in full.
     generation: u64,
     /// What each screen row currently shows, so only changed rows are redrawn.
     shown: Vec<Option<(Vec<u8>, Style)>>,
@@ -79,7 +79,7 @@ impl Editor {
         loop {
             self.render();
             // A new display mode or theme: draw everything again at once.
-            let Some(key) = input::read_key_until(|| display::generation() != self.generation) else { continue };
+            let Some(key) = input::read_key_until(|| console::generation() != self.generation) else { continue };
             if !self.handle(key) {
                 break;
             }
@@ -225,7 +225,7 @@ impl Editor {
     /// After a change of display mode or theme: takes the screen's new size, and forgets what
     /// the rows show so all of them are drawn.
     fn refit(&mut self) {
-        let generation = display::generation();
+        let generation = console::generation();
         if generation == self.generation {
             return;
         }

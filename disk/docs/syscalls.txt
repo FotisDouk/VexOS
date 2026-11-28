@@ -52,6 +52,18 @@ address and a length.
      Delete 0x108            Insert 0x109
      Alt + a key            0x200 + the key's code, e.g. Alt+x = 0x278
                             (on a serial terminal: Esc, then the key)
+     F1 to F12              0x110 to 0x11B (F1 = 0x110, F12 = 0x11B)
+     Win (pressed alone)    0x120        Menu  0x121
+     Win + a printable key  the key's code + 0x8000 (Win+d = 0x8064)
+   These keys come with the modifiers held, added as bits: Shift 0x1000,
+   Ctrl 0x2000, Alt 0x4000, Win 0x8000. They are: F1-F12, Win, Menu, Win
+   plus a key; an arrow, Home, End, PageUp, PageDown, Insert, Delete or
+   Escape while Ctrl, Alt or Win is held; and Tab with Shift, Ctrl or Win
+   (Alt+Tab alone stays 0x209). For example Alt+F4 = 0x4113,
+   Ctrl+Alt+Left = 0x6102, Shift+Tab = 0x1009, Ctrl+Esc = 0x201B,
+   Win+Ctrl+d = 0xA064. Shift alone does not change an arrow (0x102).
+   They come only from a PS/2 keyboard (or a USB keyboard the BIOS
+   emulates as one), not from a serial terminal.
    Ctrl+C does not return: it stops the program. Keys are not echoed.
    On the desktop, Alt+Tab and Alt+H switch tasks instead, and only the
    task in front gets keys: a program in a task behind waits here.

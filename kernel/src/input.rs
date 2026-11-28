@@ -37,7 +37,39 @@ pub enum Key {
     /// Not a key: a mouse event. Only the desktop manager and a task that called `mouse::grab`
     /// get these (see `mouse.rs`).
     Mouse(crate::mouse::Event),
+    /// A key the variants above cannot carry: F1-F12, the Win and Menu keys, Win plus a
+    /// printable key, or a named key with Ctrl, Alt or Win held (and Shift+Tab).
+    Combo { key: Named, mods: u8 },
 }
+
+/// The key of a `Key::Combo`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Named {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    Escape,
+    Tab,
+    /// Function key 1..=12.
+    F(u8),
+    Win,
+    Menu,
+    /// Win plus a printable key, unshifted.
+    Char(u8),
+}
+
+/// Modifier bits of a `Key::Combo`: every modifier held, Shift included when held.
+pub const MOD_SHIFT: u8 = 1;
+pub const MOD_CTRL: u8 = 2;
+pub const MOD_ALT: u8 = 4;
+pub const MOD_WIN: u8 = 8;
 
 struct Decoders {
     keyboard: keyboard::Decoder,

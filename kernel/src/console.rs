@@ -400,6 +400,31 @@ pub fn cols() -> usize {
     console.current().0.map_or_else(|| display::size().0, |s| s.width())
 }
 
+// --- The view: what full-screen code sizes and redraws itself by ---
+// Today every task's view is the display. Later a task in a window gets its window's values,
+// and a window resize moves `generation` as a display change does.
+
+/// Changes when the current task's view must be drawn again in full (a new display mode or
+/// theme).
+pub fn generation() -> u64 {
+    display::generation()
+}
+
+/// The pixel size of a text cell of the current task's view (in text mode the mouse's virtual 8x16).
+pub fn cell_px() -> (usize, usize) {
+    display::cell_px()
+}
+
+/// The current task's view area in area pixels.
+pub fn area_px() -> (usize, usize) {
+    display::area_px()
+}
+
+/// True if the current task's view can show real pixels (`draw_pixels`).
+pub fn has_pixels() -> bool {
+    display::is_graphics()
+}
+
 /// See `SHOWS`: pixel-drawing tasks wait for this to change (with `display::generation`) and
 /// then draw their pixels again.
 pub fn shows() -> u64 {

@@ -4,7 +4,7 @@
 //! consumer side (`input::read_key`) with a `Decoder`. On real PCs with a USB keyboard this still
 //! works when the BIOS emulates a PS/2 keyboard ("USB legacy support").
 
-use crate::input::Key;
+use crate::input::{Key, Named, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use crate::port::{inb, outb};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
@@ -200,6 +200,9 @@ const SC_END: u8 = 0x4F;
 const SC_DELETE: u8 = 0x53;
 const SC_INSERT: u8 = 0x52;
 const SC_KEYPAD_SLASH: u8 = 0x35;
+const SC_LWIN: u8 = 0x5B; // extended
+const SC_RWIN: u8 = 0x5C; // extended
+const SC_MENU: u8 = 0x5D; // extended
 
 const PREFIX_EXTENDED: u8 = 0xE0;
 const PREFIX_PAUSE: u8 = 0xE1;
@@ -216,6 +219,10 @@ pub struct Decoder {
     alt: bool,
     caps_lock: bool,
     num_lock: bool,
+    win_left: bool,
+    win_right: bool,
+    /// The Win key went down with no other key since (so its release is a key of its own).
+    win_alone: bool,
 }
 
 impl Decoder {
@@ -229,12 +236,72 @@ impl Decoder {
             alt: false,
             caps_lock: false,
             num_lock: true,
+            win_left: false,
+            win_right: false,
+            win_alone: false,
         }
     }
 
     /// True while an Alt key is held down (the task switcher stays open until it is let go).
     pub fn alt_held(&self) -> bool {
         self.alt
+    }
+
+    fn win(&self) -> bool {
+        self.win_left || self.win_right
+    }
+
+    /// The modifiers held now, as `MOD_*` bits.
+    fn mods(&self) -> u8 {
+        let mut mods = 0;
+        if self.shift_left || self.shift_right {
+            mods |= MOD_SHIFT;
+        }
+        if self.ctrl {
+            mods |= MOD_CTRL;
+        }
+        if self.alt {
+            mods |= MOD_ALT;
+        }
+        if self.win() {
+            mods |= MOD_WIN;
+        }
+        mods
+    }
+
+    /// `plain` if no Ctrl, Alt or Win is held, otherwise a `Combo` of `key` with the modifiers.
+    fn chord_or(&self, key: Named, plain: Key) -> Key {
+        let mods = self.mods();
+        if mods & (MOD_CTRL | MOD_ALT | MOD_WIN) != 0 {
+            Key::Combo { key, mods }
+        } else {
+            plain
+        }
+    }
+
+    /// The Win key went down or up. Win alone (no key pressed while it was held) gives a
+    /// `Combo` of `Win` on its release.
+    fn win_key(&mut self, left: bool, released: bool) -> Option<Key> {
+        if released {
+            if left {
+                self.win_left = false;
+            } else {
+                self.win_right = false;
+            }
+            if !self.win() && core::mem::take(&mut self.win_alone) {
+                return Some(Key::Combo { key: Named::Win, mods: self.mods() });
+            }
+        } else {
+            if !self.win() {
+                self.win_alone = true;
+            }
+            if left {
+                self.win_left = true;
+            } else {
+                self.win_right = true;
+            }
+        }
+        None
     }
 
     pub fn feed(&mut self, scancode: u8) -> Option<Key> {
@@ -258,56 +325,83 @@ impl Decoder {
         let released = scancode & RELEASE != 0;
         let code = scancode & !RELEASE;
 
+        // Any key but a modifier pressed while Win is held makes that Win press no Win alone.
+        let modifier = matches!(code, SC_LSHIFT | SC_RSHIFT | SC_CTRL | SC_ALT | SC_CAPS_LOCK | SC_NUM_LOCK)
+            || (extended && matches!(code, SC_LWIN | SC_RWIN));
+        if !released && !modifier {
+            self.win_alone = false;
+        }
+
         match code {
             SC_LSHIFT | SC_RSHIFT if extended => return None, // fake shifts around PrtSc etc.
             SC_LSHIFT => self.shift_left = !released,
             SC_RSHIFT => self.shift_right = !released,
             SC_CTRL => self.ctrl = !released,
             SC_ALT => self.alt = !released,
+            SC_LWIN | SC_RWIN if extended => return self.win_key(code == SC_LWIN, released),
+            SC_MENU if extended && !released => {
+                return Some(Key::Combo { key: Named::Menu, mods: self.mods() });
+            }
             SC_CAPS_LOCK if !released => self.caps_lock = !self.caps_lock,
             SC_NUM_LOCK if !released => self.num_lock = !self.num_lock,
             _ if released => {}
-            _ if extended => return Self::extended_key(code),
+            _ if extended => return self.extended_key(code),
             _ => return self.normal_key(code),
         }
         None
     }
 
-    fn extended_key(code: u8) -> Option<Key> {
-        Some(match code {
-            SC_UP => Key::Up,
-            SC_DOWN => Key::Down,
-            SC_LEFT => Key::Left,
-            SC_RIGHT => Key::Right,
-            SC_HOME => Key::Home,
-            SC_END => Key::End,
-            SC_DELETE => Key::Delete,
-            SC_INSERT => Key::Insert,
-            SC_PAGE_UP => Key::PageUp,
-            SC_PAGE_DOWN => Key::PageDown,
-            SC_ENTER => Key::Enter,
-            SC_KEYPAD_SLASH => Key::Char(b'/'),
+    fn extended_key(&self, code: u8) -> Option<Key> {
+        let (key, plain) = match code {
+            SC_UP => (Named::Up, Key::Up),
+            SC_DOWN => (Named::Down, Key::Down),
+            SC_LEFT => (Named::Left, Key::Left),
+            SC_RIGHT => (Named::Right, Key::Right),
+            SC_HOME => (Named::Home, Key::Home),
+            SC_END => (Named::End, Key::End),
+            SC_DELETE => (Named::Delete, Key::Delete),
+            SC_INSERT => (Named::Insert, Key::Insert),
+            SC_PAGE_UP => (Named::PageUp, Key::PageUp),
+            SC_PAGE_DOWN => (Named::PageDown, Key::PageDown),
+            SC_ENTER => return Some(Key::Enter),
+            SC_KEYPAD_SLASH => return Some(Key::Char(b'/')),
             _ => return None,
-        })
+        };
+        Some(self.chord_or(key, plain))
     }
 
     fn normal_key(&self, code: u8) -> Option<Key> {
         match code {
-            SC_ESCAPE => return Some(Key::Escape),
+            SC_ESCAPE => return Some(self.chord_or(Named::Escape, Key::Escape)),
             SC_BACKSPACE => return Some(Key::Backspace),
             SC_ENTER => return Some(Key::Enter),
             SC_KEYPAD_FIRST..=SC_KEYPAD_LAST => {
                 return if self.num_lock {
                     Some(Key::Char(KEYPAD[(code - SC_KEYPAD_FIRST) as usize]))
                 } else {
-                    Self::extended_key(code)
+                    self.extended_key(code)
                 };
             }
+            // F1-F10 (0x3B-0x44), F11 and F12: always a combo, with whatever is held.
+            0x3B..=0x44 => return Some(Key::Combo { key: Named::F(code - 0x3A), mods: self.mods() }),
+            0x57 | 0x58 => return Some(Key::Combo { key: Named::F(code - 0x4C), mods: self.mods() }),
             _ => {}
         }
         let normal = *NORMAL.get(code as usize)?;
         if normal == 0 {
             return None;
+        }
+        if normal == b'\t' {
+            // Alt+Tab stays Alt(Tab) for the desktop's task switcher.
+            return Some(match self.mods() {
+                0 => Key::Char(b'\t'),
+                MOD_ALT => Key::Alt(b'\t'),
+                mods => Key::Combo { key: Named::Tab, mods },
+            });
+        }
+        // Win first: nothing used Win before, so Win+Ctrl+D and Win+Alt+X keep every modifier.
+        if self.win() {
+            return Some(Key::Combo { key: Named::Char(normal), mods: self.mods() });
         }
         if self.alt {
             return Some(Key::Alt(normal));

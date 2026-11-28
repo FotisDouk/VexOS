@@ -22,7 +22,7 @@
 use crate::console::{self, Style};
 use crate::input::{self, Key};
 use crate::theme::{self, Item};
-use crate::{display, fs, picture, pit, vga};
+use crate::{fs, picture, pit, vga};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -373,7 +373,7 @@ pub struct Viewer {
     /// The cells of the picture rows are as `draw_row` left them (pixel view): only the pixels
     /// have to be drawn again.
     cells_valid: bool,
-    /// `display::generation` when the area was last measured.
+    /// `console::generation` when the area was last measured.
     generation: u64,
     redraw: Redraw,
 }
@@ -455,13 +455,13 @@ impl Viewer {
     /// shorter than the display) in both views.
     fn measure(&self) -> ((usize, usize), bool) {
         let picture_rows = console::rows().saturating_sub(1);
-        let cell = (self.gview && display::is_graphics()).then(display::cell_px);
+        let cell = (self.gview && console::has_pixels()).then(console::cell_px);
         (picture_area(picture_rows, console::cols(), cell), cell.is_some())
     }
 
     /// After a change of display mode or theme: measures the screen again.
     fn refit(&mut self) {
-        self.generation = display::generation();
+        self.generation = console::generation();
         let was_pixel = self.pixel;
         let (area, pixel) = self.measure();
         self.set_view(area, pixel);
@@ -613,17 +613,17 @@ impl Viewer {
         console::clear();
         console::set_cursor_visible(false);
         loop {
-            if display::generation() != self.generation {
+            if console::generation() != self.generation {
                 self.refit();
             }
             // Recorded before drawing: a screen shown meanwhile is noticed at the next wait.
-            let seen = (console::shows(), display::generation());
+            let seen = (console::shows(), console::generation());
             self.paint();
             let until = self.notice_until;
             // Showing any screen draws its cells over our pixels, so the pixels are drawn again;
             // a new mode or theme also moves the area; the note ends by itself.
             let key = input::read_key_until(|| {
-                console::shows() != seen.0 || display::generation() != seen.1 || (until != 0 && pit::uptime_ms() >= until)
+                console::shows() != seen.0 || console::generation() != seen.1 || (until != 0 && pit::uptime_ms() >= until)
             });
             match key {
                 Some(key) => {

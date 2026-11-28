@@ -170,7 +170,7 @@ fn bytes_mut<'a>(ptr: u64, len: u64) -> Option<&'a mut [u8]> {
 }
 
 /// Key codes returned by system call 2 for keys that are not characters.
-fn key_code(key: Key) -> u64 {
+pub(crate) fn key_code(key: Key) -> u64 {
     match key {
         Key::Char(c) => c as u64,
         Key::Ctrl(c) => (c - b'a' + 1) as u64,
@@ -188,6 +188,29 @@ fn key_code(key: Key) -> u64 {
         Key::Delete => 0x108,
         Key::Insert => 0x109,
         Key::Alt(c) => 0x200 + c as u64,
+        Key::Combo { key, mods } => {
+            use crate::input::Named;
+            let base = match key {
+                Named::Up => 0x100,
+                Named::Down => 0x101,
+                Named::Left => 0x102,
+                Named::Right => 0x103,
+                Named::Home => 0x104,
+                Named::End => 0x105,
+                Named::PageUp => 0x106,
+                Named::PageDown => 0x107,
+                Named::Delete => 0x108,
+                Named::Insert => 0x109,
+                Named::Escape => 27,
+                Named::Tab => 9,
+                Named::F(n) => 0x10F + n as u64,
+                Named::Win => 0x120,
+                Named::Menu => 0x121,
+                Named::Char(c) => c as u64,
+            };
+            // Modifier bits: Shift 0x1000, Ctrl 0x2000, Alt 0x4000, Win 0x8000 (MOD_* 1, 2, 4, 8).
+            base | ((mods as u64) << 12)
+        }
         // Never returned: system call 2 ends the program instead.
         Key::Close => ERR,
         // Never delivered: programs do not ask for mouse events.

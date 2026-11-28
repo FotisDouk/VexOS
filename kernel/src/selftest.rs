@@ -1,7 +1,7 @@
 //! Boot-time checks of the CPU setup. They run on every boot, in QEMU and on real hardware.
 //! A failing check panics.
 
-use crate::input::{self, Key, SerialDecoder};
+use crate::input::{self, Key, Named, SerialDecoder, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use crate::paint;
 use crate::interrupts::{self, EXPECT_RESUME};
 use crate::keyboard::Decoder;
@@ -41,6 +41,7 @@ pub fn run() {
     check("allocations that may fail", heap_fallible);
     check("keyboard scancode decoding", keyboard_decoding);
     check("serial input decoding", serial_decoding);
+    check("console view", console_view);
     check("mouse packets and events", mouse_events);
     check("pictures", pictures);
     check("picture viewers", viewers);
@@ -1621,6 +1622,82 @@ fn keyboard_decoding() {
     assert!(d.alt_held());
     assert_eq!(scancodes(&mut d, &[0xE0, 0xB8, 0x23]), [Key::Char(b'h')], "alt released");
     assert!(!d.alt_held());
+    // Combos: F keys, Win, Menu, and named keys with Ctrl, Alt or Win held.
+    assert_eq!(scancodes(&mut d, &[0x3B, 0xBB]), [Key::Combo { key: Named::F(1), mods: 0 }], "F1");
+    assert_eq!(
+        scancodes(&mut d, &[0x57, 0xD7, 0x58, 0xD8]),
+        [Key::Combo { key: Named::F(11), mods: 0 }, Key::Combo { key: Named::F(12), mods: 0 }],
+        "F11 and F12"
+    );
+    assert_eq!(scancodes(&mut d, &[0x38, 0x3E, 0xBE, 0xB8]), [Key::Combo { key: Named::F(4), mods: MOD_ALT }], "alt+F4");
+    assert_eq!(scancodes(&mut d, &[0x2A, 0x44, 0xC4, 0xAA]), [Key::Combo { key: Named::F(10), mods: MOD_SHIFT }], "shift+F10");
+    assert_eq!(scancodes(&mut d, &[0xE0, 0x5B, 0xE0, 0xDB]), [Key::Combo { key: Named::Win, mods: 0 }], "win alone");
+    assert_eq!(scancodes(&mut d, &[0xE0, 0x5C, 0xE0, 0xDC]), [Key::Combo { key: Named::Win, mods: 0 }], "right win alone");
+    assert_eq!(
+        scancodes(&mut d, &[0xE0, 0x5B, 0x20, 0xA0, 0xE0, 0xDB]),
+        [Key::Combo { key: Named::Char(b'd'), mods: MOD_WIN }],
+        "win+d, and no win on its release"
+    );
+    assert_eq!(
+        scancodes(&mut d, &[0xE0, 0x5B, 0x1D, 0x20, 0xA0, 0x9D, 0xE0, 0xDB]),
+        [Key::Combo { key: Named::Char(b'd'), mods: MOD_WIN | MOD_CTRL }],
+        "win+ctrl+d keeps the win"
+    );
+    assert_eq!(scancodes(&mut d, &[0xE0, 0x5B, 0x0F, 0x8F, 0xE0, 0xDB]), [Key::Combo { key: Named::Tab, mods: MOD_WIN }], "win+tab");
+    assert_eq!(scancodes(&mut d, &[0xE0, 0x5B, 0xE0, 0x4B, 0xE0, 0xCB, 0xE0, 0xDB]), [Key::Combo { key: Named::Left, mods: MOD_WIN }], "win+left");
+    assert_eq!(scancodes(&mut d, &[0xE0, 0x5D, 0xE0, 0xDD]), [Key::Combo { key: Named::Menu, mods: 0 }], "menu");
+    let ctrl_alt = MOD_CTRL | MOD_ALT;
+    assert_eq!(scancodes(&mut d, &[0x1D, 0x38, 0xE0, 0x4B, 0xE0, 0xCB, 0xB8, 0x9D]), [Key::Combo { key: Named::Left, mods: ctrl_alt }], "ctrl+alt+left");
+    assert_eq!(
+        scancodes(&mut d, &[0x1D, 0x38, 0xE0, 0x4D, 0xE0, 0xCD, 0xE0, 0x48, 0xE0, 0xC8, 0xE0, 0x50, 0xE0, 0xD0, 0xB8, 0x9D]),
+        [
+            Key::Combo { key: Named::Right, mods: ctrl_alt },
+            Key::Combo { key: Named::Up, mods: ctrl_alt },
+            Key::Combo { key: Named::Down, mods: ctrl_alt },
+        ],
+        "ctrl+alt+right, up, down"
+    );
+    assert_eq!(scancodes(&mut d, &[0x38, 0x2A, 0xE0, 0x4B, 0xE0, 0xCB, 0xAA, 0xB8]), [Key::Combo { key: Named::Left, mods: MOD_ALT | MOD_SHIFT }], "alt+shift+left");
+    assert_eq!(scancodes(&mut d, &[0x2A, 0xE0, 0x4B, 0xE0, 0xCB, 0xAA]), [Key::Left], "shift+left is unchanged");
+    assert_eq!(scancodes(&mut d, &[0x1D, 0x1C, 0x9C, 0x9D]), [Key::Enter], "ctrl+enter is unchanged");
+    assert_eq!(scancodes(&mut d, &[0x1D, 0x01, 0x81, 0x9D]), [Key::Combo { key: Named::Escape, mods: MOD_CTRL }], "ctrl+esc");
+    assert_eq!(
+        scancodes(&mut d, &[0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D]),
+        [Key::Combo { key: Named::Escape, mods: MOD_CTRL | MOD_SHIFT }],
+        "ctrl+shift+esc"
+    );
+    assert_eq!(scancodes(&mut d, &[0x38, 0x01, 0x81, 0xB8]), [Key::Combo { key: Named::Escape, mods: MOD_ALT }], "alt+esc");
+    assert_eq!(scancodes(&mut d, &[0x2A, 0x01, 0x81, 0xAA, 0x01, 0x81]), [Key::Escape, Key::Escape], "shift+esc and esc are unchanged");
+    assert_eq!(scancodes(&mut d, &[0x2A, 0x0F, 0x8F, 0xAA]), [Key::Combo { key: Named::Tab, mods: MOD_SHIFT }], "shift+tab");
+    assert_eq!(
+        scancodes(&mut d, &[0x38, 0x2A, 0x0F, 0x8F, 0xAA, 0xB8]),
+        [Key::Combo { key: Named::Tab, mods: MOD_ALT | MOD_SHIFT }],
+        "alt+shift+tab"
+    );
+    assert_eq!(scancodes(&mut d, &[0x38, 0x0F, 0x8F, 0xB8]), [Key::Alt(b'\t')], "alt+tab is unchanged");
+    assert_eq!(scancodes(&mut d, &[0x38, 0x11, 0x91, 0xB8]), [Key::Alt(b'w')], "alt+w");
+    assert_eq!(scancodes(&mut d, &[0x38, 0x39, 0xB9, 0xB8]), [Key::Alt(b' ')], "alt+space");
+    assert_eq!(scancodes(&mut d, &[0x38, 0x02, 0x82, 0xB8]), [Key::Alt(b'1')], "alt+1");
+    assert_eq!(scancodes(&mut d, &[0x38, 0x1A, 0x9A, 0xB8]), [Key::Alt(b'[')], "alt+[");
+    assert_eq!(scancodes(&mut d, &[0x38, 0x34, 0xB4, 0xB8]), [Key::Alt(b'.')], "alt+.");
+    assert!(!d.alt_held(), "alt left held");
+    // The system call codes of the combos (see disk/docs/syscalls.txt).
+    let code = |key: Named, mods: u8| program::key_code(Key::Combo { key, mods });
+    assert_eq!(code(Named::F(4), MOD_ALT), 0x4113, "alt+F4 code");
+    assert_eq!(code(Named::F(12), 0), 0x11B, "F12 code");
+    assert_eq!(code(Named::Left, ctrl_alt), 0x6102, "ctrl+alt+left code");
+    assert_eq!(code(Named::Tab, MOD_SHIFT), 0x1009, "shift+tab code");
+    assert_eq!(code(Named::Win, 0), 0x120, "win code");
+    assert_eq!(code(Named::Menu, 0), 0x121, "menu code");
+    assert_eq!(code(Named::Char(b'd'), MOD_WIN), 0x8064, "win+d code");
+}
+
+/// Every task's view is the display for now, so the view functions equal the display's.
+fn console_view() {
+    assert_eq!(console::generation(), crate::display::generation(), "view generation");
+    assert_eq!(console::cell_px(), crate::display::cell_px(), "view cell size");
+    assert_eq!(console::area_px(), crate::display::area_px(), "view area");
+    assert_eq!(console::has_pixels(), crate::display::is_graphics(), "view pixels");
 }
 
 fn serial_decoding() {
