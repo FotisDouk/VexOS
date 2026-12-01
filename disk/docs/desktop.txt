@@ -191,6 +191,51 @@ memory the task was using is then lost until the next restart. Leaving
 the desktop asks every task to close, and ends any that has not closed
 after 2 seconds.
 
+The windowed desktop: wallpaper, taskbar, menus
+-----------------------------------------------
+In a graphics mode 'desktop' shows windows over a wallpaper (a dot grid
+and a large V; 'theme wallpaper none' for a plain color). Its texts use
+the UI font (credits.txt); terminals and editors keep the 8x16 cells.
+  icons         Terminal, Files and Paint, then /desktop's files, in
+                columns from the top left. Alt+H, or a click on the
+                wallpaper, gives them the keys: arrows choose, Enter
+                opens, E edit, P paint, T terminal, R read the folder
+                again, M then arrows and Enter move one (Esc puts it
+                back), A puts them in order. The mouse: click chooses,
+                double-click opens, drag moves. Places are saved in
+                /system/icons.cfg.
+  taskbar       Start, a button per window (click: focus it, or minimise
+                the one in front; middle click: close; right click: the
+                window menu; they shrink to icons, then scroll with the
+                arrows at their ends), the clock, and at the far right a
+                strip that does what Alt+H does.
+  Alt+S         the Start menu (also the Start button, Win, Ctrl+Esc):
+                arrows, Home, End, a letter (the next row starting with
+                it), Enter; Right or Enter on Programs opens the list of
+                /programs, Left closes it; Esc or a click outside closes
+                the menu. Terminal, Files, Text Editor (untitled),
+                Paint, Documents (/desktop), Pictures, Manual (this
+                manual's index), Leave desktop, Restart, Shut down.
+  Alt+Space     the window menu (also a click on the title bar's icon,
+                a right click on the title bar): Restore, Move, Size,
+                Minimise, Maximise, Close; the underlined letter picks.
+                Move and Size: arrows move the window (or its right and
+                bottom edges) 8 pixels at a time at 100% while a ring
+                shows where it goes; Enter puts it there, Esc does not.
+  Alt+Q Alt+M   close, minimise; Alt+X maximise or restore; Alt+F full
+                screen; Alt+[ and Alt+] the left and right half (not on
+                serial, where Esc then [ starts a key code).
+  dragging      a title bar moves its window; dragged to the left or
+                right edge of the screen it takes that half, to the top
+                it maximises: an outline shows where before you let go.
+                Edges and corners resize. The buttons light up under the
+                pointer; the close button turns red.
+  Alt+Tab       cards for the windows, most recent first: hold Alt, Tab
+                or the arrows move, let go to switch, Esc cancels.
+Questions (leaving with windows open, Restart, Shut down) dim the screen
+and wait: Y, N, Esc (no), Tab or the arrows move between Yes and No,
+Enter presses the one marked (No to start with).
+
 Programs in windows (the windowed desktop)
 ------------------------------------------
 On the windowed desktop every task has a window of its own. Typed in a

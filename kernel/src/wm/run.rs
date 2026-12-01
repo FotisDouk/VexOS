@@ -10,7 +10,7 @@
 use super::compose::{Compositor, ConsoleCells, Painter};
 use super::geom::{self, Metrics, Part, Placement};
 use super::pointer::{self, Shape};
-use super::ui::{Action, Hit, Ui};
+use super::ui::{Action, Held, Hit, Ui};
 use super::{command, Command, Desk, Input, Request, DEFAULT_GRID};
 use crate::display::{self, Request as Mode, MAX_COLS, MAX_ROWS};
 use crate::input::{self, Key, Named, MOD_ALT, MOD_SHIFT};
@@ -294,15 +294,18 @@ impl Manager {
 
     fn key(&mut self, key: Key, from_keyboard: bool) {
         if self.ui.question.is_some() {
-            match key {
-                Key::Char(b'y' | b'Y') | Key::Enter => self.answer(true),
-                Key::Char(b'n' | b'N') | Key::Escape => self.answer(false),
-                _ => {}
+            if let Some(yes) = self.ui.question_key(&mut self.desk, key) {
+                self.answer(yes);
             }
             return;
         }
         if self.ui.switcher.is_some() {
             self.switcher_key(key);
+            return;
+        }
+        // An open menu or a move by keys takes its keys first.
+        if let Some(action) = self.ui.key(&mut self.desk, key) {
+            self.ui_action(action);
             return;
         }
         match command(key) {
@@ -316,6 +319,8 @@ impl Manager {
     fn desktop_key(&mut self, key: Key) {
         if key == Key::Ctrl(b'q') {
             self.ask_leave();
+        } else {
+            self.ui.desktop_key(&mut self.desk, key);
         }
     }
 
@@ -335,8 +340,10 @@ impl Manager {
             (Command::SnapLeft, Some(id)) => self.desk.toggle_place(id, Placement::Left),
             (Command::SnapRight, Some(id)) => self.desk.toggle_place(id, Placement::Right),
             (Command::FullScreen, Some(id)) => self.desk.toggle_place(id, Placement::FullScreen),
-            // The Start menu, the window menu, Task View, the Run box, the Task Manager and
-            // the desktops come with the designed look and later milestones.
+            (Command::StartMenu, _) => self.ui.toggle_start(&mut self.desk, true),
+            (Command::WindowMenu, Some(id)) => self.ui.open_menu(&mut self.desk, id, None),
+            // Task View, the Run box, the Task Manager and the desktops come with later
+            // milestones.
             _ => {}
         }
     }
@@ -389,7 +396,7 @@ impl Manager {
     fn end_switch(&mut self, go: bool) {
         let chosen = self.ui.switcher.as_ref().and_then(|(list, at)| list.get(*at).copied());
         self.ui.set_switcher(&mut self.desk, None);
-        super::set_modal(self.ui.question.is_some());
+        super::set_modal(self.ui.modal());
         if go {
             self.desk.focus(chosen);
         }
@@ -411,11 +418,12 @@ impl Manager {
 
     fn answer(&mut self, yes: bool) {
         self.ui.unask(&mut self.desk);
-        super::set_modal(self.ui.switcher.is_some());
-        if yes && self.asking.take() == Some(Asking::Leave) {
-            self.quit = true;
+        super::set_modal(self.ui.modal());
+        match self.asking.take() {
+            Some(Asking::Leave) => self.quit |= yes,
+            // The look's own questions (Restart, Shut down).
+            None => self.ui.answered(yes),
         }
-        self.asking = None;
     }
 
     /// Leaves the desktop: closes every window's task, puts the old mode and the shell's screen
@@ -468,7 +476,28 @@ impl Manager {
 
     // --- The mouse ---
 
+    /// A mouse event: the windows and the controls act on it, then the look follows it
+    /// (hover and pressed looks, menus, icon drags, snapping) with what the press held.
     fn mouse(&mut self, event: mouse::Event) {
+        let before = self.held();
+        self.mouse_core(event);
+        let held = self.held().or(before);
+        self.ui.pointer(&mut self.desk, event, held);
+    }
+
+    /// What the press holds, for the look.
+    fn held(&self) -> Option<Held> {
+        Some(match self.capture? {
+            Capture::Client(id) => Held::Window(id, Part::Client),
+            Capture::Move { id, start, .. } => Held::Move { id, start },
+            Capture::Resize { id, .. } => Held::Window(id, Part::Edge(0)),
+            Capture::Button(id, part) => Held::Window(id, part),
+            Capture::Ui(hit, _) => Held::Ui(hit),
+            Capture::Nothing => Held::Other,
+        })
+    }
+
+    fn mouse_core(&mut self, event: mouse::Event) {
         let (x, y) = (event.x as i32, event.y as i32);
         if let Some(capture) = self.capture {
             self.captured(capture, event);
@@ -568,7 +597,7 @@ impl Manager {
             }
             Capture::Ui(hit, button) => {
                 if released && self.ui.hit(&self.desk, x, y) == Some(hit) {
-                    let action = self.ui.click(&self.desk, hit, button);
+                    let action = self.ui.click(&mut self.desk, hit, button);
                     self.ui_action(action);
                 }
             }

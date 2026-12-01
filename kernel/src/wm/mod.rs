@@ -23,6 +23,7 @@
 
 pub mod compose;
 pub mod geom;
+pub mod icons;
 pub mod pointer;
 pub mod run;
 pub mod selftest;

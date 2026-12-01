@@ -367,6 +367,249 @@ pub fn compose() {
     }
 }
 
+/// The look's own controls without the screen: the wallpaper icons (column by column, keys,
+/// moving by keys, dragging), the hit tests of the taskbar, the icons and the Start menu, the
+/// Start menu's and the window menu's keys, moving and sizing by keys, snapping targets, the
+/// question's keys and the clock's lines.
+pub fn controls() {
+    use super::ui::{self, Hit};
+    use crate::desktop::home::{Action as IconAction, Icon as HomeIcon, Kind};
+    use alloc::string::String;
+    let m = Metrics::new(1024, 768, 100);
+    let mut desk = Desk::new(m);
+    let mut ui = Ui::new();
+    ui.tick(&mut desk);
+    assert_eq!(ui.icons.grid, (10, 7), "10 x 7 icon cells at 1024x768");
+
+    // Icons: column by column; keys; M then arrows and Enter; A; a drag.
+    let icon = |name: &str, kind| HomeIcon { name: String::from(name), kind };
+    let list = vec![
+        icon("Terminal", Kind::Terminal),
+        icon("Files", Kind::Files),
+        icon("Paint", Kind::Paint),
+        icon("a.txt", Kind::File(kfs::FileType::Text)),
+        icon("b.bmp", Kind::File(kfs::FileType::Image)),
+    ];
+    ui.icons.set(list, Vec::new());
+    assert_eq!(ui.icons.pos, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)]);
+    let i = &mut ui.icons;
+    i.selected = 0;
+    assert_eq!(i.key(Key::Down), (IconAction::None, true));
+    assert_eq!(i.selected, 1);
+    assert_eq!(i.key(Key::End).1, true);
+    assert_eq!(i.key(Key::Char(b'p')).0, IconAction::Paint(Some(String::from("/desktop/b.bmp"))), "P on a picture");
+    assert_eq!(i.key(Key::Enter).0, IconAction::Open(String::from("/desktop/b.bmp")));
+    i.selected = 1;
+    assert_eq!(i.key(Key::Enter).0, IconAction::Enter(String::from("/")), "Files opens a Files window on /");
+    i.selected = 3;
+    assert_eq!(i.key(Key::Char(b'e')).0, IconAction::Edit(String::from("/desktop/a.txt")));
+    i.key(Key::Char(b'm'));
+    i.key(Key::Right);
+    i.key(Key::Right);
+    assert_eq!(i.pos[3], (2, 3));
+    i.key(Key::Escape);
+    assert_eq!(i.pos[3], (0, 3), "Esc puts it back");
+    i.key(Key::Char(b'm'));
+    i.key(Key::Right);
+    let (action, _) = i.key(Key::Enter);
+    assert!(matches!(action, IconAction::SaveLayout(ref p) if p.iter().any(|p| p.id == "\"a.txt\"" && (p.col, p.row) == (1, 3))), "{action:?}");
+    assert_eq!(i.key(Key::Char(b'a')).0, IconAction::SaveLayout(Vec::new()));
+    assert_eq!(i.pos[3], (0, 3), "A puts them back in order");
+    assert_eq!(i.press(4, 50, 450, 1000), IconAction::None);
+    assert!(!i.drag_to(51, 451, Some((0, 4))), "under 4 pixels it is a click");
+    assert!(i.drag_to(150, 450, Some((1, 4))));
+    assert!(matches!(i.release(), IconAction::SaveLayout(_)));
+    assert_eq!(i.pos[4], (1, 4), "dropped in the cell under the pointer");
+    i.press(0, 30, 30, 2000);
+    i.release();
+    assert_eq!(i.press(0, 30, 30, 2010), IconAction::NewTerminal, "a double-click opens it");
+    i.release();
+
+    // Hit tests: the taskbar, a window's button, an icon where no window is.
+    let id = desk.open(1, 101, "Terminal", (80, 25));
+    ui.tick(&mut desk);
+    assert_eq!(ui.hit(&desk, 10, 750), Some(Hit::Start));
+    let l = ui.bar_layout(&desk, m.screen, 1);
+    let b = l.button(0).unwrap();
+    assert_eq!((b.x, b.y, b.h), (88, 732, 32), "the first window button at x=88");
+    assert_eq!(ui.hit(&desk, b.x + 5, b.y + 5), Some(Hit::Button(id)));
+    assert_eq!(ui.hit(&desk, 1020, 740), Some(Hit::ShowDesktop));
+    assert_eq!(ui.hit(&desk, 150, 480), Some(Hit::Icon(4)), "the icon in cell (1, 4), below the window");
+    assert_eq!(ui.hit(&desk, 113, 480), None, "the cell's margin is wallpaper");
+    let f = desk.get(id).unwrap().frame(&m);
+    assert_eq!(ui.hit(&desk, f.client.x + 5, f.client.y + 5), None, "a window is not the desktop's");
+
+    // The Start menu.
+    ui.toggle_start(&mut desk, true);
+    assert!(ui.modal());
+    let st = ui.start_rect(&desk);
+    assert_eq!((st.x, st.w, st.y + st.h), (0, 320, 728), "anchored on the taskbar's top");
+    assert_eq!(st.h, 332, "the M1 menu is 332 u tall");
+    assert_eq!(ui.start.unwrap().focused, Some(ui::TERMINAL));
+    assert!(matches!(ui.hit(&desk, 100, st.y + 10), Some(Hit::StartRow(ui::TERMINAL))));
+    assert_eq!(ui.hit(&desk, 900, 100), Some(Hit::Away));
+    ui.key(&mut desk, Key::Char(b't'));
+    assert_eq!(ui.start.unwrap().focused, Some(ui::EDITOR), "T: the next entry starting with t");
+    ui.key(&mut desk, Key::End);
+    assert_eq!(ui.start.unwrap().focused, Some(ui::SHUT_DOWN));
+    ui.key(&mut desk, Key::Down);
+    assert_eq!(ui.start.unwrap().focused, Some(ui::TERMINAL), "down wraps");
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Up);
+    assert_eq!(ui.start.unwrap().focused, Some(ui::PROGRAMS), "up skips the separators");
+    ui.key(&mut desk, Key::Right);
+    assert!(ui.start.unwrap().flyout.is_some(), "Right opens Programs");
+    ui.key(&mut desk, Key::Left);
+    assert!(ui.start.unwrap().flyout.is_none());
+    assert_eq!(ui.key(&mut desk, Key::Alt(b'\t')), None, "a desktop key closes it and goes on");
+    assert!(ui.start.is_none() && !ui.modal());
+
+    // The window menu, moving and sizing by keys.
+    let before = desk.get(id).unwrap().normal;
+    ui.open_menu(&mut desk, id, None);
+    assert_eq!(ui.menu.unwrap().focused, Some(1), "Restore is off for a normal window");
+    assert!(ui.menu.unwrap().rect.w >= 200);
+    ui.key(&mut desk, Key::Char(b'm'));
+    assert!(ui.keymove.is_some() && ui.menu.is_none());
+    ui.key(&mut desk, Key::Right);
+    ui.key(&mut desk, Key::Right);
+    ui.key(&mut desk, Key::Down);
+    assert_eq!(desk.get(id).unwrap().normal, before, "the window waits for Enter");
+    ui.key(&mut desk, Key::Enter);
+    assert_eq!(desk.get(id).unwrap().normal, before.translate(16, 8));
+    ui.open_menu(&mut desk, id, None);
+    ui.key(&mut desk, Key::Char(b's'));
+    ui.key(&mut desk, Key::Left);
+    ui.key(&mut desk, Key::Escape);
+    assert_eq!(desk.get(id).unwrap().normal, before.translate(16, 8), "Esc leaves it");
+    ui.open_menu(&mut desk, id, None);
+    ui.key(&mut desk, Key::Char(b's'));
+    ui.key(&mut desk, Key::Left);
+    ui.key(&mut desk, Key::Up);
+    ui.key(&mut desk, Key::Enter);
+    let r = desk.get(id).unwrap().normal;
+    assert_eq!((r.x, r.y, r.w, r.h), (before.x + 16, before.y + 8, before.w - 8, before.h - 16), "one cell narrower and lower");
+    ui.open_menu(&mut desk, id, None);
+    ui.key(&mut desk, Key::Char(b'x'));
+    assert_eq!(desk.get(id).unwrap().place, Placement::Maximised);
+    ui.open_menu(&mut desk, id, None);
+    assert_eq!(ui.menu.unwrap().focused, Some(0), "Restore is on for a maximised window");
+    ui.key(&mut desk, Key::Char(b'm'));
+    assert!(ui.keymove.is_none(), "no Move while maximised");
+    ui.key(&mut desk, Key::Enter);
+    assert_eq!(desk.get(id).unwrap().place, Placement::Normal);
+    assert!(!ui.modal());
+
+    // Snapping by dragging: the side edges give the halves, the top maximises.
+    let half = |p| geom::placed(&m, p, Rect::EMPTY);
+    assert_eq!(Ui::snap_target(&desk, id, 0, 300), Some((Placement::Left, half(Placement::Left))));
+    assert_eq!(Ui::snap_target(&desk, id, 1023, 300), Some((Placement::Right, half(Placement::Right))));
+    assert_eq!(Ui::snap_target(&desk, id, 500, 0).map(|s| s.0), Some(Placement::Maximised));
+    assert_eq!(Ui::snap_target(&desk, id, 500, 300), None);
+
+    // The question: Enter means No until Tab moves the focus to Yes.
+    ui.ask(&mut desk, String::from("Restart the computer? (y/n)"));
+    assert!(ui.modal() && ui.hit(&desk, 5, 5) == Some(Hit::Question));
+    assert_eq!(ui.question_key(&mut desk, Key::Enter), Some(false));
+    assert_eq!(ui.question_key(&mut desk, Key::Char(b'\t')), None);
+    assert_eq!(ui.question_key(&mut desk, Key::Enter), Some(true));
+    assert_eq!(ui.question_key(&mut desk, Key::Escape), Some(false));
+    let d = ui.dialog(&desk);
+    assert_eq!((d.outer.w, d.outer.h, d.no.h), (360, 144, 28));
+    assert_eq!(ui.hit(&desk, d.no.x + 2, d.no.y + 2), Some(Hit::No));
+    ui.unask(&mut desk);
+
+    // Alt+Tab cards.
+    ui.set_switcher(&mut desk, Some((vec![id], 0)));
+    let card = ui.switcher_layout(&desk).unwrap().card(0).unwrap();
+    assert_eq!((card.w, card.h), (128, 96));
+    assert_eq!(ui.hit(&desk, card.x + 3, card.y + 3), Some(Hit::Switcher(0)));
+    ui.set_switcher(&mut desk, None);
+
+    // The clock: time over date; 12 hours with seconds and no date is one line.
+    let now = crate::rtc::DateTime { year: 2026, month: 12, day: 1, hour: 14, minute: 5, second: 9 };
+    let mut t = crate::theme::Theme::CLASSIC;
+    assert_eq!(ui::clock_lines(&t, now), ["14:05", "01/12/2026"]);
+    for (k, v) in [("clock", "12h"), ("clock.seconds", "on"), ("clock.date", "off")] {
+        t.set(k, &[v]).unwrap();
+    }
+    assert_eq!(ui::clock_lines(&t, now), ["2:05:09 PM"]);
+}
+
+/// Every control open in turn (the Start menu and its Programs list, the window menu, a move
+/// by keys, the snap outline, the cards, the question) composes with no leftovers: after each
+/// change the picture equals one composed from scratch.
+pub fn controls_compose() {
+    let (w, h) = (800usize, 600usize);
+    let m = Metrics::new(w as i32, h as i32, 100);
+    let mut ui = Ui::new();
+    let mut desk = Desk::new(m);
+    let Some(mut comp) = Compositor::new(w, h, painter()) else {
+        crate::println!("  (no memory for an 800x600 test buffer: skipped)");
+        return;
+    };
+    let mut cells = FakeCells { screens: Vec::new() };
+    for slot in 0..4 {
+        cells.screens.push((80, 25, (0..80 * 25).map(|i| (0x1F00 + slot as u16 * 0x1000) | b"xy "[i % 3] as u16).collect()));
+    }
+    let a = desk.open(1, 101, "Terminal", (60, 20));
+    let b = desk.open(2, 102, "notes.txt", (40, 12));
+    ui.tick(&mut desk);
+    let mut out = |_: &[u32], _: usize, _: (usize, usize, usize, usize)| true;
+    assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+    type Step = fn(&mut Ui, &mut Desk, u32, u32);
+    let steps: [Step; 14] = [
+        |u, d, _, _| u.toggle_start(d, true),
+        |u, d, _, _| {
+            u.key(d, Key::Down);
+        },
+        |u, d, _, _| {
+            u.key(d, Key::End);
+        },
+        |u, d, _, _| u.close_menus(d),
+        |u, d, a, _| u.open_menu(d, a, None),
+        |u, d, _, _| {
+            u.key(d, Key::Char(b's'));
+        },
+        |u, d, _, _| {
+            u.key(d, Key::Right);
+            u.key(d, Key::Down);
+        },
+        |u, d, _, _| {
+            u.key(d, Key::Enter);
+        },
+        |u, d, _, b| u.set_switcher(d, Some((vec![b, 1], 0))),
+        |u, d, _, b| u.set_switcher(d, Some((vec![b, 1], 1))),
+        |u, d, _, _| u.set_switcher(d, None),
+        |_, d, _, b| d.set_place(b, Placement::Right),
+        |u, d, _, _| u.ask(d, alloc::string::String::from("Shut down the computer? (y/n)")),
+        |u, d, _, _| u.unask(d),
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        step(&mut ui, &mut desk, a, b);
+        assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+        let Some(mut fresh) = Compositor::new(w, h, painter()) else { return };
+        let mut again = Desk::new(m);
+        again.windows = desk.windows.clone();
+        again.focused = desk.focused;
+        assert!(fresh.frame(&mut again, &ui, &mut cells, None, &mut out));
+        if comp.back() != fresh.back() {
+            let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
+            panic!("controls step {i}: pixel {},{} differs from a fresh composition", at % w, at / w);
+        }
+    }
+    // the snapped window's line is drawn in window.border
+    let f = desk.get(b).unwrap().frame(&m);
+    assert!(!f.line.is_empty());
+    let border = crate::theme::current().look().window_border;
+    assert_eq!(comp.pixel(f.line.x as usize, (f.line.y + f.line.h - 10) as usize), Some(border));
+}
+
 // --- The real desktop (QEMU only) ---
 
 #[cfg(feature = "qemu-test")]
@@ -449,6 +692,17 @@ mod live {
         mouse_move(x - px, y - py, buttons);
     }
 
+    /// What the wallpaper (with its icons) has at (x, y), drawn on its own.
+    fn wallpaper_at(wm: &Manager, x: usize, y: usize) -> Option<u32> {
+        use super::super::compose::{Painter, Target};
+        let m = wm.desk.m;
+        let p = Painter::new(display::font_box()?, m.cell, display::palette(), crate::theme::current().cursor, m.scale);
+        let mut buf = alloc::vec![0u32; (x + 1) * (y + 1)];
+        let mut t = Target::new(&mut buf, x + 1, gfx::Rect::new(x as i32, y as i32, 1, 1), &p);
+        wm.ui.draw_wallpaper(&mut t, &wm.desk);
+        Some(buf[y * (x + 1) + x])
+    }
+
     fn row_with(slot: usize, text: &str) -> bool {
         (0..60).any(|row| console::row_text(slot, row).is_some_and(|r| r.contains(text)))
     }
@@ -502,8 +756,8 @@ mod live {
             until(&mut wm, "the window moved", |wm| wm.desk.get(id).unwrap().normal == before.translate(64, -32));
             settle(&mut wm);
             // Where the title bar was is wallpaper now (no leftovers); the pointer is elsewhere.
-            let wallpaper = wm.back_pixel(2, 2);
-            assert_eq!(wm.back_pixel((f.title.x + 4) as usize, (f.title.y + 20) as usize), wallpaper);
+            let (x, y) = ((f.title.x + 4) as usize, (f.title.y + 20) as usize);
+            assert_eq!(wm.back_pixel(x, y), wallpaper_at(&wm, x, y));
             let close = wm.desk.get(id).unwrap().frame(&wm.desk.m).buttons(&wm.desk.m)[2];
             mouse_to(close.x + 10, close.y + 10, 0);
             mouse::inject([0x09, 0, 0, 0]);

@@ -102,6 +102,8 @@ pub fn run() {
     check("window focus and order", crate::wm::selftest::focus_and_order);
     check("desktop keys", crate::wm::selftest::keys);
     check("composing windows", crate::wm::selftest::compose);
+    check("the desktop's controls", crate::wm::selftest::controls);
+    check("the desktop's controls compose cleanly", crate::wm::selftest::controls_compose);
     #[cfg(feature = "qemu-test")]
     check("the windowed desktop", crate::wm::selftest::live_desktop);
     check("opening apps (outside the desktop)", crate::desktop::selftest::launching);
