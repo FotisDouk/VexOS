@@ -93,6 +93,13 @@ pub fn run() {
     check("graphics modes", display_modes);
     #[cfg(feature = "qemu-test")]
     check("pixels and the mouse pointer", pixel_surface);
+    check("window geometry", crate::wm::selftest::geometry);
+    check("window hit tests", crate::wm::selftest::hit_test);
+    check("window focus and order", crate::wm::selftest::focus_and_order);
+    check("desktop keys", crate::wm::selftest::keys);
+    check("composing windows", crate::wm::selftest::compose);
+    #[cfg(feature = "qemu-test")]
+    check("the windowed desktop", crate::wm::selftest::live_desktop);
     check("BIOS disk read", bios_disk_read);
     #[cfg(feature = "qemu-test")]
     check("keyboard byte survives a BIOS call", key_byte_after_bios_call);

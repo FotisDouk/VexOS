@@ -8,7 +8,7 @@ pub(super) fn cmd_desktop(_: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResu
     if !a.pos.is_empty() {
         return Err(CmdError::Usage);
     }
-    desktop::run()
+    desktop::run(a.has('t'))
 }
 
 fn need_desktop() -> CmdResult {

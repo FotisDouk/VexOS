@@ -182,9 +182,26 @@ pub(super) fn cmd_display(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRe
         }
         _ => return Err(CmdError::Usage),
     };
+    // On the windowed desktop: graphics modes only, big enough for it, and no question (the
+    // desktop shows the new mode at once).
+    let windowed = crate::wm::is_running();
+    if windowed {
+        match request {
+            Request::Text { .. } => return Err("leave the desktop first".into()),
+            Request::Graphics { width, height, scale } => {
+                if !crate::wm::geom::Metrics::new(width as i32, height as i32, scale).big_enough() {
+                    return Err("needs at least 400x300 u: use a larger size or a smaller scale".into());
+                }
+                let free = crate::heap::largest_free();
+                if crate::wm::run::needs(width as usize, height as usize) > free {
+                    return Err(format!("not enough memory for the desktop at {width}x{height}").into());
+                }
+            }
+        }
+    }
     let mode = console::set_display(request)?;
     writeln!(out, "{}", mode.describe())?;
-    if !a.has('f') && !ask_keep(out)? {
+    if !windowed && !a.has('f') && !ask_keep(out)? {
         console::set_display(current.request)?;
         writeln!(out, "Back to {}", display::mode().describe())?;
         return Ok(());

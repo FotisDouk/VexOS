@@ -693,6 +693,11 @@ pub fn forget(slot: usize) {
     }
 }
 
+/// True if task `slot` holds a `grab` (it wants mouse events).
+pub fn wants_events(slot: usize) -> bool {
+    use_of(slot) != Use::None
+}
+
 fn highlight_allowed(slot: usize, (row, col): (usize, usize)) -> bool {
     let packed = NO_HIGHLIGHT.get(slot).map_or(0, |p| p.load(Ordering::Relaxed));
     if packed == 0 {
@@ -719,6 +724,7 @@ static STATE: SpinLock<State> =
 /// What `poll` needs to know about the screen, read before taking the state lock.
 struct Context {
     desktop: Option<usize>,
+    windowed: bool,
     foreground: usize,
     bar_row: usize,
     cell_px: (usize, usize),
@@ -730,20 +736,22 @@ impl Context {
     fn now() -> Context {
         Context {
             desktop: crate::desktop::manager(),
+            windowed: crate::wm::is_running(),
             foreground: crate::task::foreground(),
             bar_row: crate::console::bar_row(),
             cell_px: display::cell_px(),
-            area: display::area_px(),
+            area: crate::wm::area().unwrap_or_else(display::area_px),
             generation: display::generation(),
         }
     }
 
-    /// Who gets an event at `cell` when no press is captured.
+    /// Who gets an event at `cell` when no press is captured. On the windowed desktop every
+    /// event goes to its manager, which hands client events on (`wm::run`).
     fn target(&self, cell: (usize, usize)) -> Option<usize> {
         let fg = self.foreground;
         let user = (use_of(fg) != Use::None).then_some(fg);
         match self.desktop {
-            Some(manager) if cell.0 == self.bar_row || fg == manager => Some(manager),
+            Some(manager) if self.windowed || cell.0 == self.bar_row || fg == manager => Some(manager),
             _ => user,
         }
     }
@@ -813,6 +821,29 @@ pub fn key_pressed() {
     }
 }
 
+/// Where the pointer is (area pixels) if it shows: a working mouse that was used since the
+/// last key press. The windowed desktop draws it there.
+pub fn pointer() -> Option<(i32, i32)> {
+    let state = STATE.lock();
+    (working() && state.shown).then_some((state.tracker.x, state.tracker.y))
+}
+
+/// Test hook: a packet as if the mouse had sent it (`[flags, dx, dy, wheel]`, see `Packet`).
+#[cfg(feature = "qemu-test")]
+pub fn inject(bytes: [u8; 4]) {
+    let restore = crate::cpu::interrupts_enabled();
+    crate::cpu::cli();
+    let head = HEAD.load(Ordering::Relaxed);
+    let next = (head + 1) % RING;
+    if next != TAIL.load(Ordering::Acquire) {
+        PACKETS[head].store(u32::from_le_bytes(bytes), Ordering::Relaxed);
+        HEAD.store(next, Ordering::Release);
+    }
+    if restore {
+        crate::cpu::sti();
+    }
+}
+
 /// The pointer's position (area pixels) and the buttons held.
 pub fn position() -> (i32, i32, u8) {
     let state = STATE.lock();
@@ -822,6 +853,10 @@ pub fn position() -> (i32, i32, u8) {
 /// Shows, moves or hides the pointer to match the state: only with a working mouse that was
 /// used since the last key, and only on the desktop or for a task in front that grabbed it.
 pub fn refresh() {
+    if crate::wm::is_running() {
+        // The windowed desktop draws the pointer itself (`pointer`).
+        return;
+    }
     let desktop = crate::desktop::manager().is_some();
     let foreground = crate::task::foreground();
     let allowed = working() && (desktop || use_of(foreground) == Use::Pointer);

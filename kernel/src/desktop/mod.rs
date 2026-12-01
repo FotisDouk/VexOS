@@ -1,4 +1,7 @@
-//! The desktop: a home screen of icons, a taskbar with a clock, and switching between tasks.
+//! The desktop. `desktop` starts the windowed desktop (`wm/`) in a graphics mode; where that
+//! cannot run, or with `desktop -t`, it starts the text desktop below, which is unchanged.
+//!
+//! The text desktop: a home screen of icons, a taskbar with a clock, and switching between tasks.
 //!
 //! `desktop` (a shell command) turns the task that runs it into the desktop's manager. The
 //! manager owns the screen: it shows the home screen (its own screen) or the screen of the
@@ -27,6 +30,8 @@ use home::{Action, Home, DESKTOP_DIR};
 use kfs::FileType;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The desktop that runs is the windowed one (`wm/`).
+static WINDOWED: AtomicBool = AtomicBool::new(false);
 /// The manager's task slot.
 static MANAGER: AtomicUsize = AtomicUsize::new(task::BOOT);
 static SWITCHER: SpinLock<Switcher> = SpinLock::new(Switcher::new());
@@ -36,6 +41,25 @@ const CLOSE_WAIT_MS: u64 = 2000;
 
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+/// Task `me` becomes the manager of a desktop (the windowed one if `windowed`).
+pub(crate) fn enter(me: usize, windowed: bool) {
+    MANAGER.store(me, Ordering::Relaxed);
+    WINDOWED.store(windowed, Ordering::Release);
+    ACTIVE.store(true, Ordering::Release);
+}
+
+/// The desktop that task `me` managed has ended.
+pub(crate) fn exit(me: usize) {
+    ACTIVE.store(false, Ordering::Release);
+    WINDOWED.store(false, Ordering::Release);
+    MANAGER.store(me, Ordering::Relaxed);
+}
+
+/// The desktop that runs is the windowed one.
+pub fn is_windowed() -> bool {
+    is_active() && WINDOWED.load(Ordering::Acquire)
 }
 
 pub fn is_manager(slot: usize) -> bool {
@@ -209,18 +233,28 @@ pub fn switcher_window(len: usize, at: usize, room: usize) -> (usize, usize) {
 
 /// Called by `input::pump` for every key: takes the desktop's hotkeys.
 pub fn intercept(key: Key, from_keyboard: bool) -> bool {
+    if is_windowed() {
+        return crate::wm::intercept(key, from_keyboard);
+    }
     is_active() && SWITCHER.lock().key(key, from_keyboard, MANAGER.load(Ordering::Relaxed))
 }
 
 /// Called by `input::pump` when Alt is let go on the PS/2 keyboard.
 pub fn alt_released() {
-    if is_active() {
+    if is_windowed() {
+        crate::wm::alt_released();
+    } else if is_active() {
         SWITCHER.lock().alt_up();
     }
 }
 
-/// Asks the desktop to bring task `slot` to the front.
+/// Asks the desktop to bring task `slot` to the front (on the windowed desktop: to show it in
+/// a window, focused).
 pub fn request_switch(slot: usize) {
+    if is_windowed() {
+        crate::wm::request(crate::wm::Request::Show(slot));
+        return;
+    }
     SWITCHER.lock().switch_to = Some(slot);
 }
 
@@ -294,8 +328,8 @@ pub fn open(path: &str, args: &[&str], cwd: &str, edit: bool) -> Result<usize, C
     let name = file_name(path);
     let path = String::from(path);
     let slot = if kind == FileType::Image && !edit {
-        // Real pixels in a graphics mode, characters in text mode.
-        let pixels = display::is_graphics();
+        // Real pixels in a graphics mode, characters in text mode and (for now) in a window.
+        let pixels = display::is_graphics() && !is_windowed();
         task::spawn(name, move || view_image(&path, pixels))?
     } else if kind.is_runnable() && !edit {
         let args: Vec<String> = args.iter().map(|&a| String::from(a)).collect();
@@ -348,12 +382,28 @@ fn wait_before_closing() {
     let _ = input::read_key();
 }
 
-/// Runs the desktop until the user leaves it (Ctrl-Q on the home screen). The home screen
-/// starts at `/desktop`.
-pub fn run() -> Result<(), CmdError> {
+/// Runs a desktop until the user leaves it: the windowed one, or the text desktop with `text`
+/// or when the windowed one cannot start here (it then says why in one line, on the shell and
+/// on the home screen).
+pub fn run(text: bool) -> Result<(), CmdError> {
     if is_active() {
         return Err("the desktop is already running".into());
     }
+    if text {
+        return run_text(None);
+    }
+    match crate::wm::run() {
+        Ok(()) => Ok(()),
+        Err(reason) => {
+            crate::println!("{reason}: starting the text desktop");
+            run_text(Some(reason))
+        }
+    }
+}
+
+/// Runs the text desktop until the user leaves it (Ctrl-Q on the home screen). The home screen
+/// starts at `/desktop`, showing `note` on its message row if there is one.
+fn run_text(note: Option<String>) -> Result<(), CmdError> {
     let me = task::current();
     match fs::with(|fs| fs.mkdir(DESKTOP_DIR)) {
         Ok(()) | Err(fs::FsError::Fs(kfs::Error::AlreadyExists)) => {}
@@ -365,14 +415,13 @@ pub fn run() -> Result<(), CmdError> {
         *switcher = Switcher::new();
         switcher.mru.push(me);
     }
-    MANAGER.store(me, Ordering::Relaxed);
     task::set_foreground(me);
     task::rename(me, "desktop");
     // The manager pumps every key and mouse packet: it runs first, so a busy task cannot make
     // the desktop lag.
     task::set_priority(me, task::Priority::Ui);
     input::clear_queue(me);
-    ACTIVE.store(true, Ordering::Release);
+    enter(me, false);
     console::set_desktop(true);
     console::set_cursor_visible(false);
     console::clear();
@@ -388,6 +437,10 @@ pub fn run() -> Result<(), CmdError> {
     };
     manager.follow_display();
     manager.home.load(DESKTOP_DIR);
+    if let Some(note) = note {
+        manager.home.message = note;
+        manager.home.dirty = true;
+    }
     while !manager.quit {
         manager.step();
         task::wait_input();
@@ -395,7 +448,7 @@ pub fn run() -> Result<(), CmdError> {
     manager.close_all();
     task::set_priority(me, task::Priority::Normal);
 
-    ACTIVE.store(false, Ordering::Release);
+    exit(me);
     task::set_foreground(me);
     // The pointer belongs to the desktop: it goes with it.
     crate::mouse::refresh();

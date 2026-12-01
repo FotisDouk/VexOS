@@ -42,6 +42,7 @@ mod theme;
 mod vbe;
 mod viewer;
 mod vga;
+mod wm;
 
 use boot_info::BootInfo;
 use core::panic::PanicInfo;

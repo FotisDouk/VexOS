@@ -1,0 +1,740 @@
+//! The windowed desktop's manager: starting it (picking a graphics mode, or saying why it
+//! cannot), its loop (input, windows following tasks, drawing), and leaving it.
+//!
+//! The manager is the task that ran `desktop`. Each step it handles requests from other tasks
+//! (`super::request`), pumps input (keys for a window go straight to its task; the desktop's
+//! keys and every mouse event come here), notices display and theme changes, opens and removes
+//! windows as tasks start and end, collects the cells that changed on the windows' screens, and
+//! composes a frame if anything changed. Then it sleeps until the next tick or input.
+
+use super::compose::{Compositor, ConsoleCells, Painter};
+use super::geom::{self, Metrics, Part, Placement};
+use super::pointer::{self, Shape};
+use super::ui::{Action, Hit, Ui};
+use super::{command, Command, Desk, Input, Request, DEFAULT_GRID};
+use crate::display::{self, Request as Mode, MAX_COLS, MAX_ROWS};
+use crate::input::{self, Key, Named, MOD_ALT, MOD_SHIFT};
+use crate::mouse::{self, Action as MouseAction, Button};
+use crate::shell::CmdError;
+use crate::vga::Screen;
+use crate::{console, heap, pit, task};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+use gfx::Rect;
+
+/// Test hook: `desktop` falls back to the text desktop as if no graphics mode could be set.
+pub static FORCE_FALLBACK: AtomicBool = AtomicBool::new(false);
+
+/// Memory the desktop needs besides its two screen-sized buffers (the back buffer and room for
+/// a wallpaper): window screens, task stacks.
+const SPARE: usize = 8 * 1024 * 1024;
+/// The heap's own reserve (as `picture::fits`).
+const RESERVE: usize = 512 * 1024;
+/// How long leaving waits for windows' tasks to close before ending them.
+const CLOSE_WAIT_MS: u64 = 2000;
+/// Window titles follow their tasks' names this often (ticks).
+const TITLE_TICKS: u64 = 25;
+
+/// Memory the desktop needs at `w` x `h` pixels.
+pub fn needs(w: usize, h: usize) -> usize {
+    w.saturating_mul(h).saturating_mul(8).saturating_add(SPARE)
+}
+
+fn free_for_desktop() -> usize {
+    heap::largest_free().saturating_sub(RESERVE)
+}
+
+fn mib(bytes: usize) -> usize {
+    bytes.div_ceil(1024 * 1024)
+}
+
+/// A pixel depth the compositor can copy to.
+fn depth_ok(bpp: u32) -> bool {
+    matches!(bpp, 15 | 16 | 24 | 32)
+}
+
+/// Picks the graphics mode and switches to it (for this session only: nothing is saved).
+/// Returns the mode to put back when leaving (`None`: it stays), or why no mode can be used.
+fn pick_mode() -> Result<Option<Mode>, String> {
+    let current = display::mode();
+    if let Mode::Graphics { width, height, scale } = current.request {
+        let m = Metrics::new(width as i32, height as i32, scale);
+        if m.big_enough() && depth_ok(current.bpp) {
+            if needs(width as usize, height as usize) > free_for_desktop() {
+                return Err(memory_message(width, height));
+            }
+            return Ok(None);
+        }
+    }
+    let scale = display::last_scale();
+    let (modes, ..) = display::vbe_modes();
+    let listed = |w: u32, h: u32| modes.iter().any(|m| (m.width, m.height) == (w, h) && depth_ok(m.bpp));
+    let mut sizes: Vec<(u32, u32)> = Vec::new();
+    if let Some((w, h)) = display::preferred_resolution().filter(|&(w, h)| w <= 1920 && h <= 1080 && listed(w, h)) {
+        sizes.push((w, h));
+    }
+    sizes.extend([(1024, 768), (800, 600)]);
+    let mut short_of_memory = None;
+    for (w, h) in sizes {
+        let scale = if Metrics::new(w as i32, h as i32, scale).big_enough() { scale } else { 100 };
+        let exact = match display::plan(w, h) {
+            Ok(display::Plan::Vbe(m)) => (m.width, m.height) == (w, h) && depth_ok(m.bpp),
+            Ok(display::Plan::Direct { .. }) => true,
+            Err(_) => false,
+        };
+        if !exact {
+            continue;
+        }
+        if needs(w as usize, h as usize) > free_for_desktop() {
+            short_of_memory.get_or_insert((w, h));
+            continue;
+        }
+        if console::set_display(Mode::Graphics { width: w, height: h, scale }).is_ok() {
+            if depth_ok(display::mode().bpp) {
+                return Ok(Some(current.request));
+            }
+            let _ = console::set_display(current.request);
+        }
+    }
+    Err(match short_of_memory {
+        Some((w, h)) => memory_message(w, h),
+        None => String::from("no graphics mode of at least 800x600 can be set"),
+    })
+}
+
+fn memory_message(w: u32, h: u32) -> String {
+    format!(
+        "not enough memory for the graphics desktop (needs {} MiB, {} MiB free)",
+        mib(needs(w as usize, h as usize)),
+        mib(free_for_desktop())
+    )
+}
+
+/// What a mouse press started on: it gets every event until the buttons are up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Capture {
+    /// A window's client: events go to its task.
+    Client(u32),
+    /// Dragging a title bar: the window's rectangle and the pointer at the start.
+    Move { id: u32, start: Rect, x: i32, y: i32 },
+    /// Dragging an edge or corner.
+    Resize { id: u32, edges: u8, start: Rect, x: i32, y: i32 },
+    /// A title-bar button, which acts when let go over it.
+    Button(u32, Part),
+    /// One of the desktop's own controls (`ui.rs`).
+    Ui(Hit, Button),
+    /// The wallpaper, or a part that does nothing.
+    Nothing,
+}
+
+/// What the y/n question is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Asking {
+    Leave,
+}
+
+pub struct Manager {
+    me: usize,
+    pub desk: Desk,
+    pub ui: Ui,
+    comp: Compositor,
+    /// The display the compositor is built for.
+    fb: display::Desk,
+    /// `display::generation` when the desk was last laid out.
+    generation: u64,
+    /// The mode to put back when leaving.
+    old_mode: Option<Mode>,
+    /// The manager's own screen (the shell), put back when leaving.
+    saved: Option<Box<Screen>>,
+    capture: Option<Capture>,
+    /// The pointer's shape (from what it is over).
+    shape: Shape,
+    asking: Option<Asking>,
+    double: mouse::DoubleClick,
+    titles_due: u64,
+    pub quit: bool,
+}
+
+/// Runs the windowed desktop until the user leaves it. Errors say why it could not start (the
+/// caller then starts the text desktop).
+pub fn run() -> Result<(), String> {
+    let mut manager = Manager::start()?;
+    while !manager.quit {
+        manager.step();
+        task::wait_input();
+    }
+    manager.leave();
+    Ok(())
+}
+
+impl Manager {
+    /// Starts the desktop: the graphics mode, the buffers, the console's windowed mode. On an
+    /// error nothing has changed.
+    pub fn start() -> Result<Manager, String> {
+        if FORCE_FALLBACK.load(Ordering::Relaxed) {
+            return Err(String::from("the graphics desktop is turned off for a test"));
+        }
+        let font = display::font_box().ok_or("the video BIOS gave no font")?;
+        let me = task::current();
+        let saved = console::snapshot(me);
+        // Screens stop drawing before the mode changes, so the shell's text never flashes up
+        // in the new mode.
+        console::set_windowed(true, DEFAULT_GRID, me);
+        let undo = |old_mode: Option<Mode>, e: String| {
+            if let Some(old) = old_mode {
+                let _ = console::set_display(old);
+            }
+            display::set_windowed(false);
+            console::set_windowed(false, DEFAULT_GRID, me);
+            e
+        };
+        let old_mode = match pick_mode() {
+            Ok(old) => old,
+            Err(e) => return Err(undo(None, e)),
+        };
+        let Some(fb) = display::desk() else { return Err(undo(old_mode, String::from("no graphics mode"))) };
+        let m = Metrics::new(fb.width as i32, fb.height as i32, fb.scale);
+        let cursor = crate::theme::current().cursor;
+        let painter = Painter::new(font, m.cell, display::palette(), cursor, fb.scale);
+        let Some(comp) = Compositor::new(fb.width, fb.height, painter) else {
+            return Err(undo(old_mode, memory_message(fb.width as u32, fb.height as u32)));
+        };
+        let desk = Desk::new(m);
+        let (cols, rows) = desk.fit_grid(DEFAULT_GRID);
+        console::set_new_grid(cols, rows);
+        super::AREA.store(fb.width as u32 | (fb.height as u32) << 16, Ordering::Release);
+        super::set_modal(false);
+        while super::next_input().is_some() || super::next_request().is_some() {}
+        crate::desktop::enter(me, true);
+        super::RUNNING.store(true, Ordering::Release);
+        task::set_foreground(me);
+        task::rename(me, "desktop");
+        task::set_priority(me, task::Priority::Ui);
+        input::clear_queue(me);
+        display::set_windowed(true);
+        // What a serial terminal shows while no window has the keyboard.
+        console::clear();
+        crate::println!("VexOS desktop. Esc then t opens a terminal, Esc then Tab switches windows,");
+        crate::println!("Ctrl-Q leaves the desktop.");
+        mouse::refresh();
+        Ok(Manager {
+            me,
+            desk,
+            ui: Ui::new(),
+            comp,
+            fb,
+            generation: display::generation(),
+            old_mode,
+            saved,
+            capture: None,
+            shape: Shape::Arrow,
+            asking: None,
+            double: mouse::DoubleClick::new(),
+            titles_due: 0,
+            quit: false,
+        })
+    }
+
+    /// One round: requests, input, display and task changes, then a frame if anything changed.
+    pub fn step(&mut self) {
+        while let Some(r) = super::next_request() {
+            self.request(r);
+        }
+        // Reading keys pumps all input: keys for windows go to them, the desktop's own to
+        // `super::intercept`'s queue, mouse events here.
+        while let Some(key) = input::try_read_key() {
+            if let Key::Mouse(event) = key {
+                self.mouse(event);
+            }
+        }
+        while let Some(i) = super::next_input() {
+            match i {
+                Input::Key(key, from_keyboard) => self.key(key, from_keyboard),
+                Input::AltUp => self.alt_up(),
+            }
+        }
+        self.follow_display();
+        self.follow_tasks();
+        self.collect_damage();
+        self.ui.tick(&mut self.desk);
+        self.apply_grids();
+        self.follow_focus();
+        // Free ended tasks only now, after their windows went.
+        task::reap();
+        self.compose();
+    }
+
+    fn request(&mut self, r: Request) {
+        match r {
+            Request::Show(slot) if slot == self.me => self.desk.focus(None),
+            Request::Show(slot) => {
+                if !task::is_alive(slot) {
+                    return;
+                }
+                let task = task::id_of(slot);
+                let id = match self.desk.by_task(task) {
+                    Some(id) => id,
+                    None => self.open(slot, task),
+                };
+                self.desk.focus(Some(id));
+            }
+            Request::Leave => self.ask_leave(),
+        }
+    }
+
+    fn open(&mut self, slot: usize, task: u32) -> u32 {
+        let id = self.desk.open(slot, task, &task::name_of(slot), DEFAULT_GRID);
+        id
+    }
+
+    // --- Keys ---
+
+    fn key(&mut self, key: Key, from_keyboard: bool) {
+        if self.ui.question.is_some() {
+            match key {
+                Key::Char(b'y' | b'Y') | Key::Enter => self.answer(true),
+                Key::Char(b'n' | b'N') | Key::Escape => self.answer(false),
+                _ => {}
+            }
+            return;
+        }
+        if self.ui.switcher.is_some() {
+            self.switcher_key(key);
+            return;
+        }
+        match command(key) {
+            Some(c) => self.command(c, from_keyboard),
+            None if self.desk.focused.is_none() => self.desktop_key(key),
+            None => {}
+        }
+    }
+
+    /// A key while no window has the keyboard (the wallpaper and its icons).
+    fn desktop_key(&mut self, key: Key) {
+        if key == Key::Ctrl(b'q') {
+            self.ask_leave();
+        }
+    }
+
+    fn command(&mut self, c: Command, from_keyboard: bool) {
+        let focused = self.desk.focused;
+        match (c, focused) {
+            (Command::Switch { back }, _) => self.switch(back, from_keyboard),
+            (Command::NewTerminal, _) => {
+                if let Err(CmdError::Message(e)) = crate::desktop::open_terminal("/") {
+                    crate::println!("error: {e}");
+                }
+            }
+            (Command::ShowDesktop, _) => self.desk.show_desktop(),
+            (Command::Close, Some(id)) => self.close(id),
+            (Command::Minimise, Some(id)) => self.desk.minimise(id),
+            (Command::MaximiseRestore, Some(id)) => self.desk.toggle_maximise(id),
+            (Command::SnapLeft, Some(id)) => self.desk.toggle_place(id, Placement::Left),
+            (Command::SnapRight, Some(id)) => self.desk.toggle_place(id, Placement::Right),
+            (Command::FullScreen, Some(id)) => self.desk.toggle_place(id, Placement::FullScreen),
+            // The Start menu, the window menu, Task View, the Run box, the Task Manager and
+            // the desktops come with the designed look and later milestones.
+            _ => {}
+        }
+    }
+
+    /// Closes a window the way its app quits (see `super::close_task`).
+    fn close(&mut self, id: u32) {
+        if let Some(w) = self.desk.get(id) {
+            super::close_task(w.slot);
+        }
+    }
+
+    // --- Alt+Tab ---
+
+    fn switch(&mut self, back: bool, from_keyboard: bool) {
+        let list = self.desk.mru.clone();
+        if list.is_empty() {
+            return;
+        }
+        let first = if self.desk.focused.is_some() { 1 } else { 0 };
+        if list.len() == 1 || !from_keyboard {
+            let at = if back { list.len() - 1 } else { first.min(list.len() - 1) };
+            self.desk.focus(Some(list[at]));
+            return;
+        }
+        let at = if back { list.len() - 1 } else { first };
+        self.ui.set_switcher(&mut self.desk, Some((list, at)));
+        super::set_modal(true);
+    }
+
+    fn switcher_key(&mut self, key: Key) {
+        let Some((list, at)) = self.ui.switcher.clone() else { return };
+        let len = list.len().max(1);
+        let at = match key {
+            Key::Alt(b'\t') | Key::Char(b'\t') | Key::Right | Key::Down => (at + 1) % len,
+            Key::Combo { key: Named::Tab, mods } if mods == MOD_ALT | MOD_SHIFT => (at + len - 1) % len,
+            Key::Left | Key::Up => (at + len - 1) % len,
+            Key::Enter => return self.end_switch(true),
+            Key::Escape => return self.end_switch(false),
+            _ => at,
+        };
+        self.ui.set_switcher(&mut self.desk, Some((list, at)));
+    }
+
+    fn alt_up(&mut self) {
+        if self.ui.switcher.is_some() {
+            self.end_switch(true);
+        }
+    }
+
+    fn end_switch(&mut self, go: bool) {
+        let chosen = self.ui.switcher.as_ref().and_then(|(list, at)| list.get(*at).copied());
+        self.ui.set_switcher(&mut self.desk, None);
+        super::set_modal(self.ui.question.is_some());
+        if go {
+            self.desk.focus(chosen);
+        }
+    }
+
+    // --- Leaving ---
+
+    fn ask_leave(&mut self) {
+        let n = self.desk.windows.len();
+        if n == 0 {
+            self.quit = true;
+            return;
+        }
+        let s = if n == 1 { "" } else { "s" };
+        self.asking = Some(Asking::Leave);
+        self.ui.ask(&mut self.desk, format!("Close {n} window{s} and leave? (y/n)"));
+        super::set_modal(true);
+    }
+
+    fn answer(&mut self, yes: bool) {
+        self.ui.unask(&mut self.desk);
+        super::set_modal(self.ui.switcher.is_some());
+        if yes && self.asking.take() == Some(Asking::Leave) {
+            self.quit = true;
+        }
+        self.asking = None;
+    }
+
+    /// Leaves the desktop: closes every window's task, puts the old mode and the shell's screen
+    /// back.
+    pub fn leave(mut self) {
+        self.close_all();
+        super::RUNNING.store(false, Ordering::Release);
+        super::set_modal(false);
+        super::AREA.store(0, Ordering::Release);
+        task::set_priority(self.me, task::Priority::Normal);
+        // The mode first (the console still leaves the screens alone), then the screens.
+        if let Some(old) = self.old_mode {
+            if console::set_display(old).is_err() {
+                let _ = console::set_display(Mode::Text { rows50: false });
+            }
+        }
+        drop(self.comp);
+        display::set_windowed(false);
+        console::set_windowed(false, DEFAULT_GRID, self.me);
+        crate::desktop::exit(self.me);
+        task::set_foreground(self.me);
+        task::rename(self.me, "shell");
+        input::clear_queue(self.me);
+        mouse::refresh();
+        console::set_cursor_visible(true);
+        match self.saved {
+            Some(screen) => console::restore(self.me, &screen),
+            None => console::clear(),
+        }
+    }
+
+    fn close_all(&mut self) {
+        let others = |me: usize| -> Vec<usize> { task::list().iter().filter(|t| t.slot != me).map(|t| t.slot).collect() };
+        for slot in others(self.me) {
+            task::close(slot);
+        }
+        let start = pit::uptime_ms();
+        while pit::uptime_ms() - start < CLOSE_WAIT_MS {
+            task::reap();
+            if others(self.me).is_empty() {
+                break;
+            }
+            pit::sleep_ms(10);
+        }
+        for slot in others(self.me) {
+            task::kill(slot);
+        }
+        task::reap();
+    }
+
+    // --- The mouse ---
+
+    fn mouse(&mut self, event: mouse::Event) {
+        let (x, y) = (event.x as i32, event.y as i32);
+        if let Some(capture) = self.capture {
+            self.captured(capture, event);
+            if event.buttons == 0 {
+                self.capture = None;
+                self.shape = self.shape_at(x, y);
+            }
+            return;
+        }
+        self.shape = self.shape_at(x, y);
+        let MouseAction::Down(button) = event.action else {
+            // Moves and the wheel without a press: only a client that wants them.
+            if let Some((id, Part::Client)) = self.desk.hit(x, y).filter(|_| self.ui.hit(&self.desk, x, y).is_none()) {
+                self.to_client(id, event);
+            }
+            return;
+        };
+        let capture = if let Some(hit) = self.ui.hit(&self.desk, x, y) {
+            Capture::Ui(hit, button)
+        } else if let Some((id, part)) = self.desk.hit(x, y) {
+            if self.desk.focused != Some(id) {
+                self.desk.focus(Some(id));
+            }
+            let start = self.desk.get(id).map_or(Rect::EMPTY, |w| w.normal);
+            match (part, button) {
+                (Part::Client, _) => {
+                    // The first click in a window focuses it and is delivered too.
+                    self.to_client(id, event);
+                    Capture::Client(id)
+                }
+                (Part::Title, Button::Left) => {
+                    if self.double.press(id as usize, pit::ticks()) {
+                        self.desk.toggle_maximise(id);
+                        Capture::Nothing
+                    } else {
+                        Capture::Move { id, start, x, y }
+                    }
+                }
+                (Part::Edge(edges), Button::Left) => Capture::Resize { id, edges, start, x, y },
+                (Part::Minimise | Part::Maximise | Part::Close, Button::Left) => Capture::Button(id, part),
+                _ => Capture::Nothing,
+            }
+        } else {
+            // The wallpaper: the desktop itself gets the keyboard.
+            self.desk.focus(None);
+            Capture::Nothing
+        };
+        if !matches!(capture, Capture::Move { .. }) {
+            self.double.reset();
+        }
+        self.capture = Some(capture);
+    }
+
+    fn captured(&mut self, capture: Capture, event: mouse::Event) {
+        let (x, y) = (event.x as i32, event.y as i32);
+        let released = event.buttons == 0;
+        match capture {
+            Capture::Client(id) => self.to_client(id, event),
+            Capture::Move { id, start, x: x0, y: y0 } => {
+                if event.action != MouseAction::Move || (x, y) == (x0, y0) {
+                    return;
+                }
+                let Some(w) = self.desk.get(id) else { return };
+                let m = self.desk.m;
+                let start = if w.place == Placement::Normal {
+                    start
+                } else {
+                    // Dragging a maximised or snapped window: back to its own size, under the
+                    // pointer at the same place across its title bar.
+                    let f = w.frame(&m);
+                    let across = (x0 - f.outer.x) as i64 * w.normal.w as i64 / f.outer.w.max(1) as i64;
+                    let r = Rect::new(x0 - across as i32, f.outer.y, w.normal.w, w.normal.h);
+                    self.capture = Some(Capture::Move { id, start: r, x: x0, y: y0 });
+                    r
+                };
+                self.desk.set_normal(id, geom::clamp_move(&m, start.translate(x - x0, y - y0)));
+            }
+            Capture::Resize { id, edges, start, x: x0, y: y0 } => {
+                if event.action == MouseAction::Move {
+                    let cells = self.desk.get(id).is_some_and(|w| w.cells);
+                    let r = geom::resize(&self.desk.m, start, edges, x - x0, y - y0, cells);
+                    self.desk.set_normal(id, r);
+                }
+            }
+            Capture::Button(id, part) => {
+                if !released {
+                    return;
+                }
+                let over = self.desk.hit(x, y) == Some((id, part));
+                match part {
+                    _ if !over => {}
+                    Part::Minimise => self.desk.minimise(id),
+                    Part::Maximise => self.desk.toggle_maximise(id),
+                    Part::Close => self.close(id),
+                    _ => {}
+                }
+            }
+            Capture::Ui(hit, button) => {
+                if released && self.ui.hit(&self.desk, x, y) == Some(hit) {
+                    let action = self.ui.click(&self.desk, hit, button);
+                    self.ui_action(action);
+                }
+            }
+            Capture::Nothing => {}
+        }
+    }
+
+    fn ui_action(&mut self, action: Action) {
+        match action {
+            Action::None => {}
+            Action::Command(c) => self.command(c, false),
+            Action::Taskbar(id) => {
+                let minimised = self.desk.get(id).is_some_and(|w| w.minimised);
+                if self.desk.focused == Some(id) && !minimised {
+                    self.desk.minimise(id);
+                } else {
+                    self.desk.focus(Some(id));
+                }
+            }
+            Action::Close(id) => self.close(id),
+            Action::Answer(yes) => self.answer(yes),
+        }
+    }
+
+    /// Hands a mouse event to a window's task, relative to its client area, if it holds a
+    /// `mouse::grab`.
+    fn to_client(&self, id: u32, event: mouse::Event) {
+        let Some(w) = self.desk.get(id) else { return };
+        if !mouse::wants_events(w.slot) {
+            return;
+        }
+        let c = w.frame(&self.desk.m).client;
+        let x = (event.x as i32 - c.x).clamp(0, (c.w - 1).max(0));
+        let y = (event.y as i32 - c.y).clamp(0, (c.h - 1).max(0));
+        input::push(w.slot, Key::Mouse(mouse::Event { x: x as u16, y: y as u16, ..event }));
+    }
+
+    fn shape_at(&self, x: i32, y: i32) -> Shape {
+        if let Some(Capture::Resize { edges, .. }) = self.capture {
+            return pointer::for_part(Some(Part::Edge(edges)));
+        }
+        if self.ui.hit(&self.desk, x, y).is_some() {
+            return Shape::Arrow;
+        }
+        pointer::for_part(self.desk.hit(x, y).map(|(_, part)| part))
+    }
+
+    // --- Following the display and the tasks ---
+
+    /// A new display mode or theme: lay everything out again and draw it all.
+    fn follow_display(&mut self) {
+        let generation = display::generation();
+        if generation == self.generation {
+            return;
+        }
+        self.generation = generation;
+        let Some(fb) = display::desk() else {
+            // Text mode under the desktop (refused by `display`): nothing can be drawn.
+            self.quit = true;
+            return;
+        };
+        self.comp.p.set_palette(display::palette());
+        self.comp.p.cursor = crate::theme::current().cursor;
+        if (fb.width, fb.height, fb.scale) != (self.fb.width, self.fb.height, self.fb.scale) {
+            if (fb.width, fb.height) != (self.comp.w, self.comp.h) && !self.comp.resize(fb.width, fb.height) {
+                crate::println!("error: not enough memory for the desktop at {}x{}", fb.width, fb.height);
+                self.quit = true;
+                return;
+            }
+            let m = Metrics::new(fb.width as i32, fb.height as i32, fb.scale);
+            self.comp.p.set_cell(m.cell);
+            self.comp.p.scale = fb.scale;
+            self.desk.set_metrics(m);
+            super::AREA.store(fb.width as u32 | (fb.height as u32) << 16, Ordering::Release);
+            let (cols, rows) = self.desk.fit_grid(DEFAULT_GRID);
+            console::set_new_grid(cols, rows);
+        }
+        self.fb = fb;
+        self.desk.damage_all();
+    }
+
+    /// Opens windows for new tasks, removes the windows of tasks that ended, keeps titles.
+    fn follow_tasks(&mut self) {
+        let tasks = task::list();
+        let alive = |slot: usize, id: u32| tasks.iter().any(|t| t.slot == slot && t.id == id && t.state != task::State::Dead);
+        let gone: Vec<(u32, usize)> =
+            self.desk.windows.iter().filter(|w| !alive(w.slot, w.task)).map(|w| (w.id, w.slot)).collect();
+        for (id, slot) in gone {
+            // The flag belongs to the slot: a new task there must not inherit it.
+            if !tasks.iter().any(|t| t.slot == slot && t.state != task::State::Dead) {
+                super::forget(slot);
+            }
+            self.desk.remove(id);
+        }
+        let me = self.me;
+        for t in tasks.iter().filter(|t| t.slot != me && t.state != task::State::Dead) {
+            if self.desk.by_task(t.id).is_none() {
+                self.open(t.slot, t.id);
+            }
+        }
+        if pit::ticks() >= self.titles_due {
+            self.titles_due = pit::ticks() + TITLE_TICKS;
+            for t in &tasks {
+                if let Some(id) = self.desk.by_task(t.id) {
+                    if self.desk.get(id).is_some_and(|w| w.title != t.name) {
+                        self.desk.set_title(id, &t.name);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The keyboard goes to the focused window's task (or the manager), and serial mirrors it.
+    fn follow_focus(&mut self) {
+        let owner = self.desk.keyboard_owner(self.me);
+        if task::foreground() != owner {
+            task::set_foreground(owner);
+            console::show(owner);
+        }
+    }
+
+    /// The cells that changed on the visible windows' screens, and their cursors.
+    fn collect_damage(&mut self) {
+        let m = self.desk.m;
+        let (cw, ch) = m.cell;
+        for at in 0..self.desk.windows.len() {
+            let w = &self.desk.windows[at];
+            if !w.visible() || !w.cells {
+                continue;
+            }
+            let (slot, client, old) = (w.slot, w.frame(&m).client, w.cursor);
+            let desk = &mut self.desk;
+            let cursor = console::take_damage(slot, |row, c0, c1| {
+                desk.damage(Rect::new(client.x + c0 as i32 * cw, client.y + row as i32 * ch, (c1 - c0) as i32 * cw, ch));
+            });
+            if cursor != old {
+                for (row, col) in [old, cursor].into_iter().flatten() {
+                    desk.damage(Rect::new(client.x + col as i32 * cw, client.y + row as i32 * ch, cw, ch));
+                }
+                desk.windows[at].cursor = cursor;
+            }
+        }
+    }
+
+    /// Gives the windows' screens their clients' sizes.
+    fn apply_grids(&mut self) {
+        for (slot, cols, rows) in core::mem::take(&mut self.desk.grids) {
+            console::resize_screen(slot, cols.min(MAX_COLS), rows.min(MAX_ROWS));
+        }
+    }
+
+    fn compose(&mut self) {
+        let pointer = mouse::pointer().map(|(x, y)| (x, y, self.shape));
+        let fb_gen = self.fb.fb_gen;
+        let ok = self.comp.frame(&mut self.desk, &self.ui, &mut ConsoleCells, pointer, &mut |buf, pitch, r| {
+            display::blit(fb_gen, buf, pitch, r)
+        });
+        if !ok {
+            // The framebuffer changed under the copy: lay out and draw again next step.
+            self.generation = u64::MAX;
+        }
+    }
+
+    /// For the self-tests: the back buffer's pixel at (x, y).
+    #[allow(dead_code)]
+    pub fn back_pixel(&self, x: usize, y: usize) -> Option<u32> {
+        self.comp.pixel(x, y)
+    }
+}

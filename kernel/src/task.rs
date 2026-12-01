@@ -297,6 +297,7 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'s
     CLOSE[slot].store(false, Ordering::Relaxed);
     crate::input::clear_queue(slot);
     crate::mouse::forget(slot);
+    crate::wm::forget(slot);
     if !console::create_screen(slot) {
         TASKS.lock().slots[slot].state = State::Free;
         drop(stack);

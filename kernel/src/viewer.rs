@@ -608,6 +608,8 @@ impl Viewer {
 
     /// Runs until the user quits, then clears the screen (like the editors).
     pub fn run(mut self) {
+        // In a window, its close button quits as Ctrl-Q does.
+        let _quit = crate::wm::quit_by_key();
         let saved = console::attr();
         console::set_attr(theme::attr(Item::Editor));
         console::clear();

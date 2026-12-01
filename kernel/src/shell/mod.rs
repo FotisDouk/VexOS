@@ -451,7 +451,8 @@ const COMMANDS: &[Command] = &[
     cmd(P, "run", &[], "<file> [args...]", "run a program (.vex), assembly file (.asm) or script (.v)", cmd_run)
         .opts(&[opt!('t', "time", "show how long it ran")])
         .leading(),
-    cmd(D, "desktop", &[], "", "start the desktop: home screen, taskbar, Alt+Tab", cmd_desktop),
+    cmd(D, "desktop", &[], "", "start the desktop: windows, taskbar, Alt+Tab (-t: the text desktop)", cmd_desktop)
+        .opts(&[opt!('t', "text", "start the text desktop instead of the windowed one")]),
     cmd(D, "start", &[], "[file [args...]]", "open a file or a new terminal as a task of its own (desktop)", cmd_start)
         .opts(&[opt!('e', "edit", "open the file in the editor, even a program")])
         .leading(),

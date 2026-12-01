@@ -84,6 +84,8 @@ impl Paint {
     /// Runs until the user quits (Ctrl-Q) or the task is closed, then clears the screen like the
     /// editors. The mouse and its pointer belong to paint meanwhile.
     pub fn run(mut self) {
+        // In a window, its close button quits as Ctrl-Q does (asking about unsaved changes).
+        let _quit = crate::wm::quit_by_key();
         let grab = mouse::grab(mouse::Use::Pointer);
         let saved = console::attr();
         console::set_attr(theme::attr(Item::Editor));
