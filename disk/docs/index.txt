@@ -53,4 +53,8 @@ How it works inside
   hardware.txt           Memory map, keyboard, mouse, screen, serial,
                          clock, disks.
 
+About
+  credits.txt            Who made the parts VexOS did not write, and
+                         their licenses (the UI font).
+
 Every command also describes itself:  help <command>  or  <command> -h

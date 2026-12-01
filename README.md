@@ -44,6 +44,8 @@ Convert the raw image with `qemu-img` (included with QEMU), then attach it as th
 ## Credit
 Claude Code has assisted in the development of the OS
 
+UI font: derived from Open Sans (OFL 1.1), see [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)
+
 ## License
 
 Non-Commercial Share-Alike Software License v1.1. See [LICENSE](LICENSE).

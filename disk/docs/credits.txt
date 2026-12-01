@@ -1,0 +1,26 @@
+CREDITS
+=======
+
+VexOS is written by its author under the Non-Commercial Share-Alike
+Software License v1.1 (the LICENSE file in the source repository). A few
+parts were made by others and keep their own licenses:
+
+The UI font
+  The desktop draws title bars, menus, the taskbar and other chrome text
+  in a font built from Open Sans (Regular and Bold, version 3.003). The
+  bitmaps in VexOS were converted from it by the VexOS build; they were
+  not made by the original authors.
+
+  Copyright 2020 The Open Sans Project Authors
+  (https://github.com/googlefonts/opensans)
+
+  Licensed under the SIL Open Font License, Version 1.1. The full text is
+  in the source repository as third_party/fonts/open-sans/OFL.txt, and
+  at https://openfontlicense.org. The font data is not under the VexOS
+  license, and the font may not be sold by itself.
+
+The 8x16 font of terminals and editors is not part of VexOS: it is read
+from the video BIOS of the machine it runs on.
+
+The list of third-party files is THIRD-PARTY-NOTICES in the source
+repository.

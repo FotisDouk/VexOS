@@ -1,0 +1,17 @@
+Third-party files in VexOS
+==========================
+
+The VexOS license (LICENSE, NCSASL v1.1) covers the author's own work. Files
+under third_party/ were made by others: they keep their own licenses, are
+not under NCSASL, and are listed here. Where a third-party file and NCSASL
+differ, follow each file's own license for that file.
+
+third_party/fonts/open-sans/
+  The desktop's UI font: Open Sans 3.003, Regular and Bold, and ui-font.dat,
+  bitmaps converted from it by the VexOS build (not made by the original
+  authors).
+  Copyright 2020 The Open Sans Project Authors
+  (https://github.com/googlefonts/opensans)
+  License: SIL Open Font License 1.1, full text in
+  third_party/fonts/open-sans/OFL.txt (also https://openfontlicense.org).
+  Provenance: third_party/fonts/open-sans/README.txt.
