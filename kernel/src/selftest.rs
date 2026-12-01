@@ -45,6 +45,7 @@ pub fn run() {
     check("mouse packets and events", mouse_events);
     check("pictures", pictures);
     check("picture viewers", viewers);
+    check("3D renderer matches the host", renderer_golden);
     check("shell tokenizer", shell_tokenizer);
     check("shell commands", shell_commands);
     check("shell options", shell_options);
@@ -1149,6 +1150,56 @@ fn viewers() {
     assert_eq!(run("gview").unwrap_err(), "usage: gview <file>");
     assert!(run("gview -n x.bmp").is_err(), "gview has no -n");
     assert!(run("help view").unwrap().contains("no dithering"));
+}
+
+/// The 3D renderer draws the same pixels here as in the host tests: two of `gfx`'s reference
+/// scenes (64x48 BMPs in `gfx/golden/`), drawn as `gfx/src/tests/g3d_golden.rs` draws them. The
+/// textured cube covers Gouraud colour, textures and the 128-bit perspective divides; the floor
+/// covers clipping at the near plane and the guard band. If a host scene changes on purpose,
+/// change it here too.
+fn renderer_golden() {
+    use gfx::fixed::{Vec3, ONE};
+    use gfx::g3d::{shapes, Camera, Light, Mesh, Renderer, Texture, Transform, Vertex, NORMALS, SMOOTH};
+    const W: usize = 64;
+    const H: usize = 48;
+    fn compare(name: &str, golden: &[u8], draw: impl FnOnce(&mut Renderer, &mut gfx::Canvas) -> u32) {
+        let mut bmp = gfx::Bitmap::try_new(W, H, 0x202830).expect("memory for the picture");
+        let mut r = Renderer::new();
+        let drawn = draw(&mut r, &mut bmp.canvas());
+        assert!(drawn > 0, "{name}: nothing drawn");
+        // 24-bit, bottom-up, rows of 192 bytes from offset 54 (as the host test writes them).
+        assert_eq!(golden.len(), 54 + 3 * W * H, "{name}: the reference picture");
+        let mut wrong = 0;
+        for y in 0..H {
+            let row = &golden[54 + (H - 1 - y) * 3 * W..][..3 * W];
+            for x in 0..W {
+                let want = (row[3 * x + 2] as u32) << 16 | (row[3 * x + 1] as u32) << 8 | row[3 * x] as u32;
+                wrong += (bmp.pixels()[y * W + x] != want) as usize;
+            }
+        }
+        assert_eq!(wrong, 0, "{name}: pixels that differ from the host's");
+    }
+    compare("textured cube", include_bytes!("../../gfx/golden/textured_cube.bmp"), |r, c| {
+        let (mut v, i) = shapes::cube([0xFFFFFF; 6]);
+        v[16].rgb = 0xFF8080;
+        let board = shapes::checkerboard(64, 4, 0xF0F0F0, 0xC03030).expect("memory for the texture");
+        let tex = Texture::new(board.view(), true).unwrap();
+        r.set_camera(Camera { pos: Vec3::new(0, ONE * 3 / 2, 4 * ONE), ..Camera::DEFAULT });
+        let t = ONE / 40;
+        let xf = Transform { rot: Vec3::new(ONE / 14 + t, ONE / 9 + 2 * t, 0), ..Transform::IDENTITY };
+        r.draw_mesh(c, &Mesh { vertices: &v, indices: Some(&i) }, &xf, SMOOTH | NORMALS, Some(&tex)).unwrap()
+    });
+    compare("floor", include_bytes!("../../gfx/golden/floor.bmp"), |r, c| {
+        let board = shapes::checkerboard(32, 2, 0xE0E0E0, 0x305030).expect("memory for the texture");
+        let tex = Texture::new(board.view(), true).unwrap();
+        let corner =
+            |x: i32, z: i32| Vertex { u: x * ONE / 4, v: z * ONE / 4, ..Vertex::new(Vec3::new(x * ONE, -ONE, z * ONE), 0xFFFFFF) };
+        let v = [corner(-40, 40), corner(40, 40), corner(40, -40), corner(-40, -40)];
+        let i = [0, 1, 2, 0, 2, 3];
+        r.set_camera(Camera { pos: Vec3::new(0, 0, 0), target: Vec3::new(ONE / 3, -ONE / 4, -ONE), ..Camera::DEFAULT });
+        r.set_light(Light { dir: Vec3::new(0, ONE, 0), ambient: ONE / 2, diffuse: ONE / 2 });
+        r.draw_mesh(c, &Mesh { vertices: &v, indices: Some(&i) }, &Transform::IDENTITY, 0, Some(&tex)).unwrap()
+    });
 }
 
 fn mouse_events() {

@@ -592,8 +592,9 @@ impl Renderer {
     /// [`NO_CULL`], [`NORMALS`]); `tex` maps a texture with the vertices' `u`, `v`. Returns the
     /// triangles drawn (not culled, clipped away or degenerate).
     ///
-    /// Scratch memory: about 100 bytes per vertex (plus 36 per vertex for smooth shading without
-    /// [`NORMALS`]), kept for the next call; [`Renderer::free`] gives it back.
+    /// Scratch memory: 88 bytes per vertex (the size of the transformed vertex; plus 36 per vertex
+    /// for smooth shading without [`NORMALS`]), kept for the next call; [`Renderer::free`] gives
+    /// it back.
     pub fn draw_mesh(
         &mut self,
         canvas: &mut Canvas,
