@@ -4,19 +4,34 @@
 //!
 //! Keys: arrows, Home/End, PgUp/PgDn, Backspace/Delete, Enter, Tab (4 spaces).
 //! Ctrl-S or Ctrl-O saves; Ctrl-Q or Ctrl-X quits (twice if there are unsaved changes).
+//!
+//! An untitled buffer (`Editor::untitled`, the desktop's Text Editor) has no file yet: its first
+//! save asks `Save as:` on the status row, and a name that exists asks `replace? (y/n)` first.
 
 use crate::console::{self, Style};
 use crate::input::{self, Key};
 use crate::theme::{self, Item};
-use crate::fs;
+use crate::{fs, task};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 const TAB: usize = 4;
+/// What the status bar (and the window title) calls a buffer that has no file yet.
+pub const UNTITLED: &str = "Untitled";
+/// The longest name the `Save as:` prompt takes.
+const MAX_NAME: usize = 255;
 
 pub struct Editor {
-    path: String,
+    /// The file; `None` for an untitled buffer, whose first save asks for a name.
+    path: Option<String>,
+    /// The folder that names typed at `Save as:` are relative to.
+    folder: String,
+    /// The `Save as:` prompt while it is open: the name typed so far.
+    save_as: Option<String>,
+    /// Asking `replace? (y/n)` before saving over this existing file: its full path and the name
+    /// as typed (No goes back to the prompt with it).
+    replace: Option<(String, String)>,
     lines: Vec<Vec<u8>>,
     /// Cursor position in the text.
     line: usize,
@@ -48,8 +63,20 @@ impl Editor {
             Err(fs::FsError::Fs(kfs::Error::NotFound)) => (vec![Vec::new()], String::from("new file")),
             Err(e) => return Err(e),
         };
-        Ok(Editor {
-            path: String::from(path),
+        Ok(Editor::with_lines(Some(String::from(path)), kfs::resolve(path, ".."), lines, message))
+    }
+
+    /// An empty buffer with no file: the first save asks for a name, relative to `folder`.
+    pub fn untitled(folder: &str) -> Editor {
+        Editor::with_lines(None, String::from(folder), vec![Vec::new()], String::new())
+    }
+
+    fn with_lines(path: Option<String>, folder: String, lines: Vec<Vec<u8>>, message: String) -> Editor {
+        Editor {
+            path,
+            folder,
+            save_as: None,
+            replace: None,
             lines,
             line: 0,
             col: 0,
@@ -62,7 +89,31 @@ impl Editor {
             width: console::cols(),
             generation: u64::MAX,
             shown: Vec::new(),
-        })
+        }
+    }
+
+    /// The file being edited (`None`: untitled).
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.modified
+    }
+
+    /// The `Save as:` prompt is open: the name typed so far.
+    pub fn save_as_prompt(&self) -> Option<&str> {
+        self.save_as.as_deref()
+    }
+
+    /// Asking whether to replace this file (full path).
+    pub fn replace_question(&self) -> Option<&str> {
+        self.replace.as_ref().map(|(path, _)| path.as_str())
+    }
+
+    /// The message the status bar shows next (empty: the key reminder).
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     /// Puts the cursor at the start of line `number` (1-based; past the end = the last line).
@@ -92,11 +143,25 @@ impl Editor {
 
     /// Applies one key. Returns false to quit.
     pub fn handle(&mut self, key: Key) -> bool {
+        // The status-row questions take the keys first. Quitting (Ctrl-Q, Ctrl-X, the window's
+        // close) ends the question and goes on as usual.
+        let quitting = matches!(key, Key::Close | Key::Ctrl(b'q' | b'x'));
+        if self.replace.is_some() || self.save_as.is_some() {
+            if !quitting {
+                self.handle_question(key);
+                return true;
+            }
+            self.replace = None;
+            self.save_as = None;
+        }
         let quit_armed = core::mem::take(&mut self.quit_armed);
         match key {
             // The task is being closed: quit, without saving.
             Key::Close => return false,
-            Key::Ctrl(b's' | b'o') => self.save(),
+            Key::Ctrl(b's' | b'o') => match self.path.clone() {
+                Some(path) => self.save_to(&path),
+                None => self.save_as = Some(String::new()),
+            },
             Key::Ctrl(b'q' | b'x') => {
                 if !self.modified || quit_armed {
                     return false;
@@ -191,11 +256,67 @@ impl Editor {
         data
     }
 
-    fn save(&mut self) {
+    /// A key while `Save as:` or `replace? (y/n)` is asked.
+    fn handle_question(&mut self, key: Key) {
+        if let Some((path, typed)) = self.replace.take() {
+            match key {
+                Key::Char(b'y' | b'Y') => self.save_to(&path),
+                // No: back to the prompt, to change the name.
+                Key::Char(b'n' | b'N') | Key::Escape => self.save_as = Some(typed),
+                _ => self.replace = Some((path, typed)),
+            }
+            return;
+        }
+        let Some(text) = self.save_as.as_mut() else { return };
+        match key {
+            Key::Char(c) if (0x20..0x7F).contains(&c) && text.len() < MAX_NAME => text.push(c as char),
+            Key::Backspace => {
+                text.pop();
+            }
+            Key::Enter => {
+                let typed = self.save_as.take().unwrap_or_default();
+                self.save_as_name(typed);
+            }
+            Key::Escape => {
+                self.save_as = None;
+                self.message = String::from("Not saved");
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter at `Save as:`: saves under the name typed (relative names are in `folder`), after
+    /// asking if that file exists.
+    fn save_as_name(&mut self, typed: String) {
+        let name = typed.trim();
+        if name.is_empty() {
+            self.message = String::from("Not saved: no name given");
+            return;
+        }
+        let path = kfs::resolve(&self.folder, name);
+        match fs::with(|fs| fs.stat(&path)) {
+            Ok(info) if info.is_dir => self.message = alloc::format!("Not saved: {path} is a folder"),
+            Ok(_) => self.replace = Some((path, typed)),
+            Err(fs::FsError::Fs(kfs::Error::NotFound)) => self.save_to(&path),
+            Err(e) => self.message = alloc::format!("Not saved: {path}: {e}"),
+        }
+    }
+
+    /// Writes the text to `path`, which becomes the editor's file.
+    fn save_to(&mut self, path: &str) {
         let data = self.text();
-        self.message = match fs::with(|fs| fs.write(&self.path, &data)) {
+        self.message = match fs::with(|fs| fs.write(path, &data)) {
             Ok(()) => {
                 self.modified = false;
+                if self.path.as_deref() != Some(path) {
+                    self.path = Some(String::from(path));
+                    self.folder = kfs::resolve(path, "..");
+                    // A desktop task is named after its file (the window's title, the
+                    // taskbar); the boot shell keeps its name.
+                    if task::current() != task::BOOT {
+                        task::rename(task::current(), crate::desktop::launch::file_name(path));
+                    }
+                }
                 alloc::format!("Saved {} bytes", data.len())
             }
             Err(e) => alloc::format!("Save failed: {e}"),
@@ -252,7 +373,15 @@ impl Editor {
             };
             self.draw(row, text, style);
         }
-        let name = alloc::format!(" {}{}", self.path, if self.modified { " [modified]" } else { "" });
+        if let Some(status) = self.question(width) {
+            // The cursor waits after the question, at the end of the row at most.
+            let col = status.len().min(width.saturating_sub(1));
+            self.draw(self.text_rows, status.into_bytes(), Style::Inverse);
+            console::place_cursor(self.text_rows, col);
+            return;
+        }
+        let file = self.path.as_deref().unwrap_or(UNTITLED);
+        let name = alloc::format!(" {}{}", file, if self.modified { " [modified]" } else { "" });
         let position = alloc::format!("Ln {}, Col {} ", self.line + 1, self.col + 1);
         let hint = if self.message.is_empty() { "^S save  ^Q quit" } else { self.message.as_str() };
         let mut status = alloc::format!("{name}  |  {hint}");
@@ -263,6 +392,21 @@ impl Editor {
         self.draw(self.text_rows, status.into_bytes(), Style::Inverse);
         self.message.clear();
         console::place_cursor(self.line - self.top, self.col - self.left);
+    }
+
+    /// The status row while a question is asked: ` Save as: name` (the end of a name too long
+    /// for the row), or ` NAME exists: replace? (y/n)`. Pure.
+    pub fn question(&self, width: usize) -> Option<String> {
+        if let Some((path, _)) = &self.replace {
+            let mut text = alloc::format!(" {path} exists: replace? (y/n) ");
+            text.truncate(width);
+            return Some(text);
+        }
+        let typed = self.save_as.as_ref()?;
+        let label = " Save as: ";
+        let room = width.saturating_sub(label.len() + 1);
+        let shown = &typed[typed.len().saturating_sub(room)..];
+        Some(alloc::format!("{label}{shown}"))
     }
 }
 

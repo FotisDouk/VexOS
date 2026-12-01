@@ -51,6 +51,9 @@ pub fn run() {
     check("shell options", shell_options);
     check("ACPI power-off info", acpi_power_info);
     check("editor keys", editor_keys);
+    check("untitled editor and Save as", crate::desktop::selftest::untitled_editor);
+    #[cfg(feature = "qemu-test")]
+    check("editor Save as writes", crate::desktop::selftest::editor_save_as);
     check("hex editor keys", hex_editor_keys);
     check("paint tools and keys", paint::selftest::tools);
     check("paint panel layout", paint::selftest::panel_layout);
@@ -101,6 +104,9 @@ pub fn run() {
     check("composing windows", crate::wm::selftest::compose);
     #[cfg(feature = "qemu-test")]
     check("the windowed desktop", crate::wm::selftest::live_desktop);
+    check("opening apps (outside the desktop)", crate::desktop::selftest::launching);
+    #[cfg(feature = "qemu-test")]
+    check("apps in windows", crate::desktop::selftest::apps_in_windows);
     check("BIOS disk read", bios_disk_read);
     #[cfg(feature = "qemu-test")]
     check("keyboard byte survives a BIOS call", key_byte_after_bios_call);

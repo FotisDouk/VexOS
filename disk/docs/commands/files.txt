@@ -77,7 +77,9 @@ binary types in the hex editor. Every file can be edited, including
                     editor cannot keep are changed; it warns when opening)
   -l  --line N      start on line N (text editor)
   -o  --offset N    start on byte N (hex editor), e.g. -o 0x1fe
-Nothing is written until you save (Ctrl-S).
+Nothing is written until you save (Ctrl-S). On the windowed desktop the
+editor opens in a window of its own and the prompt comes back at once
+(editor.txt, "In a window"); errors still show here first.
 
 rm  (also: del)                         delete files and directories
 -------------------------------------------------------------------

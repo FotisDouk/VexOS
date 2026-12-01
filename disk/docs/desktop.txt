@@ -191,6 +191,30 @@ memory the task was using is then lost until the next restart. Leaving
 the desktop asks every task to close, and ends any that has not closed
 after 2 seconds.
 
+Programs in windows (the windowed desktop)
+------------------------------------------
+On the windowed desktop every task has a window of its own. Typed in a
+terminal window, 'edit', 'gview' and 'paint' open a new window and the
+prompt comes back at once, as 'start' does; 'view' stays inside the
+terminal's window. Errors (no such file, not a picture) are still one
+line in the terminal. Until windows get real pixels, gview and paint
+show their character forms there (commands/images.txt). Outside the
+windowed desktop these commands run where they were typed, as before.
+Closing a window (X button, Alt+Q) is the program's own quit, Ctrl-Q:
+an editor or paint with unsaved changes warns and stays open, and
+closing it again discards them.
+
+The Files window
+----------------
+'start' on a folder (start /pictures) opens a Files window: the icon
+grid of the home screen in a window, titled "/pictures - Files", with
+the same keys and mouse as the home screen above. Folders open in the
+same window (Backspace: the folder above, Esc: /desktop); files open in
+windows of their own, as "Opening files" says; T opens a terminal in
+the folder shown. Ctrl-Q closes the window (it does not leave the
+desktop there). Moving icons saves their places in /system/icons.cfg as
+on the home screen.
+
 Limits
 ------
 * A program that turns interrupts off ('cli') and loops stops every

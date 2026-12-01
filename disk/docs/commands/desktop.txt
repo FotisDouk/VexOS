@@ -22,6 +22,9 @@ is not a file is looked for the way the shell finds programs, so
 'start clock' runs /programs/clock.vex. Text files open in the text
 editor, binary types in the hex editor. Without a file it opens a new
 terminal in the current directory. Prints the new task's number.
+On the windowed desktop every task opens in a window of its own, and a
+folder opens in a Files window ('start /pictures'; desktop.txt); on the
+text desktop a folder is an error.
 Outside the desktop it says "the desktop is not running".
   -e  --edit        open the file in the editor, even a program
 Options must come before the file.

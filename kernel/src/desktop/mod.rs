@@ -15,7 +15,9 @@
 //! theme changes.
 
 pub mod home;
+pub mod launch;
 pub mod layout;
+pub mod selftest;
 
 use crate::console::{self, Stdout};
 use crate::input::{self, Key};
@@ -318,10 +320,14 @@ fn paint_task(file: Option<&str>, cwd: &str) {
 
 /// Opens a file in a new task and brings it to the front: programs and scripts run (with
 /// `args`, in `cwd`), pictures open in the viewer, other files open in the editor (the hex editor
-/// for binary types). With `edit`, runnable files and pictures are edited too.
+/// for binary types). With `edit`, runnable files and pictures are edited too. On the windowed
+/// desktop a folder opens in a Files window.
 pub fn open(path: &str, args: &[&str], cwd: &str, edit: bool) -> Result<usize, CmdError> {
     let info = fs::with(|fs| fs.stat(path)).map_err(|e| CmdError::Message(alloc::format!("{path}: {e}")))?;
     if info.is_dir {
+        if is_windowed() && !edit {
+            return launch::open_files(path);
+        }
         return Err(CmdError::Message(alloc::format!("{path} is a folder")));
     }
     let kind = FileType::from_name(path);

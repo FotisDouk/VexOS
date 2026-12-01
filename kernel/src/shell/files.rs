@@ -400,7 +400,8 @@ pub(super) fn cmd_format(shell: &mut Shell, a: &Args, out: &mut dyn Write) -> Cm
     Ok(())
 }
 
-/// Opens any file: text types in the text editor, everything else in the hex editor.
+/// Opens any file: text types in the text editor, everything else in the hex editor. On the
+/// windowed desktop the editor opens in a window of its own and the prompt comes back at once.
 pub(super) fn cmd_edit(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResult {
     let [file] = a.pos[..] else { return Err(CmdError::Usage) };
     if a.has('x') && a.has('t') {
@@ -411,12 +412,24 @@ pub(super) fn cmd_edit(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdRes
         return Err(CmdError::Message(alloc::format!("{path} is a directory")));
     }
     let hex = if a.has('x') { true } else { !a.has('t') && !FileType::from_name(&path).is_text() };
+    let window = crate::desktop::launch::in_window();
+    let name = crate::desktop::launch::file_name(&path);
     if hex {
         let offset = a.num('o')?.unwrap_or(0) as usize;
-        crate::hexedit::HexEditor::open(&path)?.go_to(offset).run();
+        let editor = crate::hexedit::HexEditor::open(&path)?.go_to(offset);
+        if window {
+            crate::desktop::launch::spawn_window(name, move || editor.run())?;
+        } else {
+            editor.run();
+        }
     } else {
         let line = a.num('l')?.unwrap_or(1) as usize;
-        crate::editor::Editor::open(&path)?.go_to_line(line).run();
+        let editor = crate::editor::Editor::open(&path)?.go_to_line(line);
+        if window {
+            crate::desktop::launch::spawn_window(name, move || editor.run())?;
+        } else {
+            editor.run();
+        }
     }
     Ok(())
 }

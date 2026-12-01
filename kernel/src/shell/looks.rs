@@ -13,14 +13,22 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 /// `view` and `gview`: opens the picture (errors are reported before the screen is touched) and
-/// runs the viewer until the user leaves.
+/// runs the viewer until the user leaves. On the windowed desktop `gview` opens in a window of
+/// its own and the prompt comes back at once; `view` stays in the terminal.
 fn show_picture(shell: &Shell, a: &Args, gview: bool) -> CmdResult {
     let name = if gview { "gview" } else { "view" };
     let [file] = a.pos[..] else { return Err(CmdError::Usage) };
     let path = shell.path(file);
-    let viewer = Viewer::open(&path, gview, !a.has('n'))
+    let window = gview && crate::desktop::launch::in_window();
+    // Windows have no pixels yet: gview shows its character view there, without the
+    // "text mode" note.
+    let viewer = Viewer::open(&path, gview && !window, !a.has('n'))
         .map_err(|e| CmdError::Message(format!("{name}: {file}: {e}")))?;
-    viewer.run();
+    if window {
+        crate::desktop::launch::spawn_window(crate::desktop::launch::file_name(&path), move || viewer.run())?;
+    } else {
+        viewer.run();
+    }
     Ok(())
 }
 
@@ -33,7 +41,8 @@ pub(super) fn cmd_gview(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdRe
 }
 
 /// `paint [-s WxH] [file]`: opens (or starts) the picture and runs paint until the user leaves.
-/// Errors are reported before the screen is touched.
+/// Errors are reported before the screen is touched. On the windowed desktop paint opens in a
+/// window of its own and the prompt comes back at once.
 pub(super) fn cmd_paint(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResult {
     let file = match a.pos[..] {
         [] => None,
@@ -47,7 +56,11 @@ pub(super) fn cmd_paint(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdRe
         ),
     };
     let paint = crate::paint::Paint::open(&shell.cwd, file, size).map_err(|e| CmdError::Message(format!("paint: {e}")))?;
-    paint.run();
+    if crate::desktop::launch::in_window() {
+        crate::desktop::launch::spawn_window("paint", move || paint.run())?;
+    } else {
+        paint.run();
+    }
     Ok(())
 }
 

@@ -53,6 +53,10 @@ const HINT_WIDE: &[u8] =
     b" Enter open  E edit  P paint  T terminal  M move  A arrange  R reload  Bksp up  Esc desktop  Alt+Tab switch  ^Q leave";
 const HINT: &[u8] = b" Enter open  E edit  P paint  T term  M move  A arrange  Bksp up  ^Q leave";
 const HINT_MOVING: &[u8] = b" Arrows: move the icon   Enter: put it down here   Esc: put it back";
+/// The same in a Files window, where Ctrl-Q closes the window.
+const FILES_HINT_WIDE: &[u8] =
+    b" Enter open  E edit  P paint  T terminal  M move  A arrange  R reload  Bksp up  Esc /desktop  ^Q close";
+const FILES_HINT: &[u8] = b" Enter open  E edit  P paint  T term  M move  A arrange  Bksp up  ^Q close";
 /// Shown after a click on an icon, until the next key or click on an icon.
 const CLICK_MESSAGE: &str = "Double-click opens it, drag moves it";
 /// The pointer must move this far (area pixels, straight line) from where the button went down
@@ -175,6 +179,9 @@ pub struct Home {
     confirm_quit: Option<usize>,
     /// Needs drawing.
     pub dirty: bool,
+    /// Runs in a Files window (the windowed desktop) instead of being the text desktop's home
+    /// screen: the header says FILES, and the key reminders say that Ctrl-Q closes the window.
+    pub files: bool,
     /// What each row shows, so only changed rows are drawn (this matters on serial).
     shown: Vec<Option<Vec<(Vec<u8>, u8)>>>,
 }
@@ -218,6 +225,7 @@ impl Home {
             message: String::new(),
             confirm_quit: None,
             dirty: true,
+            files: false,
             shown: Vec::new(),
         };
         home.set_screen(80, 24);
@@ -667,7 +675,7 @@ impl Home {
         self.follow_selection();
 
         let width = self.width;
-        let title = format!(" DESKTOP  {}", self.cwd);
+        let title = format!(" {}  {}", if self.files { "FILES" } else { "DESKTOP" }, self.cwd);
         let count = format!("{} item{} ", self.icons.len(), if self.icons.len() == 1 { "" } else { "s" });
         // The path on the left, the item count on the right.
         let mut header = title.into_bytes();
@@ -709,10 +717,11 @@ impl Home {
         let message = format!(" {}{more}", self.message);
         let message_attr = theme.attr(Item::DesktopMessage);
         self.draw(message_row, vec![(message.into_bytes(), message_attr)], message_attr);
+        let (wide, short) = if self.files { (FILES_HINT_WIDE, FILES_HINT) } else { (HINT_WIDE, HINT) };
         let hint = match self.moving {
             Some(_) => HINT_MOVING,
-            None if HINT_WIDE.len() <= width => HINT_WIDE,
-            None => HINT,
+            None if wide.len() <= width => wide,
+            None => short,
         };
         let hint_attr = theme.attr(Item::DesktopHint);
         self.draw(message_row + 1, vec![(hint.to_vec(), hint_attr)], hint_attr);

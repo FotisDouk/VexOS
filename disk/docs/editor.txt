@@ -21,6 +21,35 @@ When you quit, the screen is cleared. On the desktop an editor keeps its
 place while you switch to other tasks; 'kill' (or leaving the desktop)
 closes it WITHOUT saving.
 
+In a window
+-----------
+On the windowed desktop (desktop.txt) 'edit' typed in a terminal opens
+the editor in a window of its own, named after the file, and the
+terminal's prompt comes back at once. The editor fills the window's
+inside (an 80x25 window: 24 rows of text and the status bar) and is
+drawn again at the new size when the window is resized. Closing the
+window (its X button, Alt+Q) is the same as Ctrl-Q: with unsaved
+changes the status bar warns and the window stays; closing it again
+quits without saving. Outside the windowed desktop 'edit' runs in the
+screen it was typed in, as described above.
+
+Untitled: Save as
+-----------------
+The desktop's Text Editor (Start menu) starts with an empty buffer that
+has no file yet; the status bar says "Untitled". The first Ctrl-S (or
+Ctrl-O) asks for a name on the status bar:
+  Save as: notes.txt
+Type the name and press Enter; Backspace corrects, Esc saves nothing.
+A name without a leading / is put in /desktop, so it shows on the
+desktop. If the file exists it asks first:
+  /desktop/notes.txt exists: replace? (y/n)
+y replaces the file, n goes back to "Save as:" to change the name.
+A folder's name is refused ("Not saved: /docs is a folder"), and so is
+an empty name. Once saved, the buffer is that file: the next Ctrl-S
+saves without asking, and the window takes the file's name. Ctrl-Q while
+the question shows quits as usual (a warning first if there are unsaved
+changes).
+
 THE TEXT EDITOR
 ---------------
 Status bar: the path, [modified] if there are unsaved changes, a message

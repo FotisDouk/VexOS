@@ -6,7 +6,12 @@ pictures are drawn: images.txt). Both take the whole screen, like the
 editors: the last row is a status bar, and Esc, Q or Ctrl-Q leave and
 clear the screen. They open any file by its content (it must start with
 "BM"), whatever its name. On the desktop, Enter on a picture does the
-same in a new task (desktop.txt).
+same in a new task (desktop.txt). On the windowed desktop 'gview' and
+'paint' typed in a terminal open a window of their own and the prompt
+comes back at once (errors still show in the terminal); 'view' stays
+inside the terminal's window. Until windows get real pixels, gview's
+window shows the character view, like 'view', without the text-mode
+note.
 A third command, paint, draws and edits pictures; it is described last.
 
 view                                    a picture drawn with characters
@@ -101,7 +106,9 @@ the shell comes back at once:
   error: paint: x.txt: not a BMP picture
 (and the other messages of 'view' for a file that cannot be opened).
 On the desktop it is a task of its own, started by the Paint icon, by P
-on the home screen (on the chosen picture), or from a terminal.
+on the home screen (on the chosen picture), or from a terminal; on the
+windowed desktop it opens in a window of its own (its text-mode form
+until windows get real pixels), and closing the window is Ctrl-Q.
 A picture takes 4 bytes per pixel while it is open (4096x4096: 64 MB),
 and opening or saving needs the file's size again in memory for a moment;
 a 24-bit file is 3 bytes per pixel plus 54, and saving needs that much
