@@ -1,6 +1,8 @@
-//! Host tests. Shared helpers here; `rect`, `canvas` and `text` hold the tests.
+//! Host tests. Shared helpers here; `rect`, `canvas`, `text` and `fixed` hold the tests,
+//! `golden` whole scenes.
 
 mod canvas;
+mod fixed;
 mod golden;
 mod rect;
 mod text;
