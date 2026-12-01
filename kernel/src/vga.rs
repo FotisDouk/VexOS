@@ -4,7 +4,9 @@
 //! colors. Only the screen marked `on_hardware` (the one being shown) also writes through to the
 //! display (`display.rs`): VGA text memory, or a graphics mode where the cells are drawn as pixels.
 //! A screen is as large as the display's text grid (80x25 in VGA text mode, more in graphics
-//! modes); `resize` follows a change of display mode.
+//! modes); `resize` follows a change of display mode. On the windowed desktop a screen is a
+//! window's content instead: nothing writes through, and the screen keeps a list of the cells
+//! that changed (`set_tracking`, `take_damage`) for the desktop to draw.
 
 use crate::display;
 use alloc::vec;
@@ -97,6 +99,12 @@ pub struct Screen {
     cursor_visible: bool,
     /// This screen is the one shown: every change is also made on the display.
     pub on_hardware: bool,
+    /// The windowed desktop draws this screen: changed cells are noted in `dirty`.
+    track: bool,
+    /// Per row, the changed columns `start..end` packed as `start | end << 16` (0: none).
+    dirty: Vec<u32>,
+    /// Everything changed (or `dirty` could not be allocated).
+    all_dirty: bool,
 }
 
 impl Screen {
@@ -113,6 +121,9 @@ impl Screen {
             rows: height,
             cursor_visible: true,
             on_hardware: false,
+            track: false,
+            dirty: Vec::new(),
+            all_dirty: false,
         }
     }
 
@@ -128,6 +139,9 @@ impl Screen {
             rows: height,
             cursor_visible: true,
             on_hardware: false,
+            track: false,
+            dirty: Vec::new(),
+            all_dirty: false,
         }
     }
 
@@ -157,19 +171,26 @@ impl Screen {
     pub fn set_rows(&mut self, rows: usize) {
         self.rows = rows.clamp(1, self.height);
         self.row = self.row.min(self.rows - 1);
+        self.all_dirty = true;
     }
 
     /// Changes the size to `width` x `height` cells, of which `rows` are used. What the screen
     /// shows stays at the top left; if there are fewer rows, the top ones go, so the row with the
-    /// output position stays on the screen. New cells are blank in the current colors.
-    pub fn resize(&mut self, width: usize, height: usize, rows: usize) {
+    /// output position stays on the screen. New cells are blank in the current colors. Returns
+    /// false, changing nothing, if the heap cannot hold the new cells.
+    pub fn resize(&mut self, width: usize, height: usize, rows: usize) -> bool {
+        let (width, height) = (width.max(1), height.max(1));
         let rows = rows.clamp(1, height);
         if width == self.width && height == self.height {
             self.set_rows(rows);
-            return;
+            self.all_dirty = true;
+            return true;
         }
         if !self.cells.is_empty() {
-            let mut cells = vec![cell(b' ', self.attr); width * height];
+            let Some(mut cells) = width.checked_mul(height).and_then(|n| crate::heap::try_vec(n, cell(b' ', self.attr)))
+            else {
+                return false;
+            };
             let skip = (self.row + 1).saturating_sub(rows);
             for row in 0..self.rows.saturating_sub(skip).min(rows) {
                 let from = (row + skip) * self.width;
@@ -184,6 +205,11 @@ impl Screen {
         self.rows = rows;
         self.row = self.row.min(rows - 1);
         self.col = self.col.min(width);
+        if self.track {
+            self.dirty = crate::heap::try_vec(height, 0).unwrap_or_default();
+        }
+        self.all_dirty = true;
+        true
     }
 
     pub fn set_color(&mut self, fg: Color, bg: Color) {
@@ -216,6 +242,67 @@ impl Screen {
         if self.attr == from {
             self.attr = to;
         }
+        self.all_dirty = true;
+    }
+
+    // --- Damage, for the windowed desktop ---
+
+    /// Turns the list of changed cells on (everything counts as changed at first) or off.
+    pub fn set_tracking(&mut self, on: bool) {
+        self.track = on;
+        self.dirty = if on { crate::heap::try_vec(self.height, 0).unwrap_or_default() } else { Vec::new() };
+        self.all_dirty = on;
+    }
+
+    fn mark(&mut self, row: usize, col: usize) {
+        match self.dirty.get_mut(row) {
+            Some(span) => {
+                let (start, end) = ((*span & 0xFFFF) as usize, (*span >> 16) as usize);
+                let (start, end) = if start >= end { (col, col + 1) } else { (start.min(col), end.max(col + 1)) };
+                *span = start as u32 | (end as u32) << 16;
+            }
+            None => self.all_dirty = true,
+        }
+    }
+
+    /// Hands every changed run of cells to `f` as (row, first column, end column) and forgets
+    /// them. True if anything had changed.
+    pub fn take_damage(&mut self, mut f: impl FnMut(usize, usize, usize)) -> bool {
+        if self.all_dirty {
+            self.all_dirty = false;
+            self.dirty.fill(0);
+            for row in 0..self.rows {
+                f(row, 0, self.width);
+            }
+            return true;
+        }
+        let mut any = false;
+        for (row, span) in self.dirty.iter_mut().enumerate() {
+            let (start, end) = ((*span & 0xFFFF) as usize, (*span >> 16) as usize);
+            if start < end && row < self.rows {
+                f(row, start, end.min(self.width));
+                any = true;
+            }
+            *span = 0;
+        }
+        any
+    }
+
+    /// The size: (columns, rows used).
+    pub fn grid(&self) -> (usize, usize) {
+        (self.width, self.rows)
+    }
+
+    /// Copies cells of `row` from column `col` into `out` (as many as fit and exist); returns how
+    /// many.
+    pub fn copy_cells(&self, row: usize, col: usize, out: &mut [u16]) -> usize {
+        if row >= self.rows || col >= self.width || self.cells.is_empty() {
+            return 0;
+        }
+        let n = out.len().min(self.width - col);
+        let start = row * self.width + col;
+        out[..n].copy_from_slice(&self.cells[start..start + n]);
+        n
     }
 
     pub fn position(&self) -> (usize, usize) {
@@ -238,7 +325,11 @@ impl Screen {
 
     fn put(&mut self, row: usize, col: usize, cell: u16) {
         if let Some(c) = self.cells.get_mut(row * self.width + col) {
+            let changed = *c != cell;
             *c = cell;
+            if self.track && changed {
+                self.mark(row, col);
+            }
         }
         if self.on_hardware {
             display::put(row, col, cell);
@@ -373,6 +464,7 @@ impl Screen {
         }
         let end = self.rows * self.width;
         self.cells.copy_within(self.width..end, 0);
+        self.all_dirty = true;
         let last = self.rows - 1;
         for col in 0..self.width {
             self.cells[last * self.width + col] = cell(b' ', self.attr);

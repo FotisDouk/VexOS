@@ -9,6 +9,12 @@
 //! Screens are as large as the display's text grid, and follow it when the mode changes
 //! (`set_display`). While the desktop runs, the bottom row is the taskbar. It belongs to no
 //! screen: screens then have one row less, and the serial terminal gets a scroll region above it.
+//!
+//! On the windowed desktop (`set_windowed`) every screen is the content of a window instead:
+//! nothing writes through to the display, screens note which cells changed (`take_damage`) and
+//! the desktop's compositor (`wm/`) draws them. A screen then has its window's size
+//! (`resize_screen`), and the view functions (`generation`, `area_px` ...) answer for the
+//! window. Serial mirrors the screen of the focused window (`show`).
 
 use crate::display::{self, CursorShape};
 use crate::serial::{Serial, COM1};
@@ -20,12 +26,19 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Counts every time a screen is put on the display (`show`, `repaint`, mode and theme
 /// changes). A task that draws pixels (`draw_pixels`) draws them again when this moves, because
 /// showing a screen draws its cells over any pixels.
 static SHOWS: AtomicU64 = AtomicU64::new(0);
+
+/// Per task: how often its window was resized. Added to the display's generation, so a resize
+/// makes full-screen code lay itself out again exactly as a mode change does.
+static VIEW_GEN: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
+/// The windowed desktop runs (see the module comment). Read without the lock by the view
+/// functions.
+static WINDOWED: AtomicBool = AtomicBool::new(false);
 
 struct Console {
     /// The boot task's screen. It has no cells of its own until `init_heap`.
@@ -40,6 +53,10 @@ struct Console {
     /// The desktop runs: the last row is the taskbar.
     desktop: bool,
     bar: Vec<u16>,
+    /// The windowed desktop runs: no screen writes through.
+    windowed: bool,
+    /// On the windowed desktop: the size of screens made from now on (a new window's).
+    new_grid: (usize, usize),
 }
 
 fn screen_of<'a>(boot: &'a mut Screen, screens: &'a mut [Option<Box<Screen>>], slot: usize) -> Option<&'a mut Screen> {
@@ -150,14 +167,18 @@ impl Console {
         let old = self.visible;
         self.visible = slot;
         let desktop = self.desktop;
+        let windowed = self.windowed;
         let bar_row = self.bar_row();
         if let Some(screen) = self.current_or(old) {
             screen.on_hardware = false;
         }
         let (rows, position, cursor) = match self.current_or(slot) {
             Some(screen) => {
-                screen.on_hardware = true;
-                screen.sync();
+                // On the windowed desktop the compositor draws; here only serial follows.
+                if !windowed {
+                    screen.on_hardware = true;
+                    screen.sync();
+                }
                 (screen.rows(), screen.position(), screen.cursor_visible())
             }
             None => (display::size().1, (0, 0), false),
@@ -222,6 +243,8 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     serial_attr: DEFAULT_ATTR,
     desktop: false,
     bar: Vec::new(),
+    windowed: false,
+    new_grid: (80, 25),
 });
 
 pub fn init() {
@@ -401,13 +424,20 @@ pub fn cols() -> usize {
 }
 
 // --- The view: what full-screen code sizes and redraws itself by ---
-// Today every task's view is the display. Later a task in a window gets its window's values,
-// and a window resize moves `generation` as a display change does.
+// Outside the windowed desktop every task's view is the display. In a window it is the window's
+// client area: its size in cells is the screen's, and a resize moves `generation` as a display
+// change does. Windows show cells only for now (`has_pixels` is false in them).
+
+/// True while the windowed desktop runs.
+pub fn is_windowed() -> bool {
+    WINDOWED.load(Ordering::Acquire)
+}
 
 /// Changes when the current task's view must be drawn again in full (a new display mode or
-/// theme).
+/// theme, or its window was resized).
 pub fn generation() -> u64 {
-    display::generation()
+    let slot = task::current();
+    display::generation() + VIEW_GEN.get(slot).map_or(0, |g| g.load(Ordering::Acquire))
 }
 
 /// The pixel size of a text cell of the current task's view (in text mode the mouse's virtual 8x16).
@@ -415,14 +445,18 @@ pub fn cell_px() -> (usize, usize) {
     display::cell_px()
 }
 
-/// The current task's view area in area pixels.
+/// The current task's view area in area pixels (in a window: its client area, whole cells).
 pub fn area_px() -> (usize, usize) {
+    if is_windowed() {
+        let (cell_w, cell_h) = display::cell_px();
+        return (cols() * cell_w, rows() * cell_h);
+    }
     display::area_px()
 }
 
 /// True if the current task's view can show real pixels (`draw_pixels`).
 pub fn has_pixels() -> bool {
-    display::is_graphics()
+    !is_windowed() && display::is_graphics()
 }
 
 /// See `SHOWS`: pixel-drawing tasks wait for this to change (with `display::generation`) and
@@ -433,10 +467,11 @@ pub fn shows() -> u64 {
 
 /// Graphics modes: draws a row of 0x00RRGGBB pixels at (x, y) in area pixels (see
 /// `display::draw_pixels`), if the current task's screen is the one shown. Returns false (and
-/// draws nothing) otherwise, or in text mode; the task draws again when `shows()` moves.
+/// draws nothing) otherwise, or in text mode or a window; the task draws again when `shows()`
+/// moves.
 pub fn draw_pixels(x: usize, y: usize, rgb: &[u32]) -> bool {
     let console = CONSOLE.lock();
-    if console.visible != task::current() || !display::is_graphics() {
+    if console.windowed || console.visible != task::current() || !display::is_graphics() {
         return false;
     }
     display::draw_pixels(x, y, rgb);
@@ -448,7 +483,7 @@ pub fn draw_pixels(x: usize, y: usize, rgb: &[u32]) -> bool {
 pub fn fill_pixels(x: usize, y: usize, w: usize, h: usize, rgb: u32) -> bool {
     for line in y..y.saturating_add(h) {
         let console = CONSOLE.lock();
-        if console.visible != task::current() || !display::is_graphics() {
+        if console.windowed || console.visible != task::current() || !display::is_graphics() {
             return false;
         }
         display::fill_pixels(x, line, w, 1, rgb);
@@ -503,6 +538,14 @@ pub unsafe fn force_unlock() {
 /// screen if it has none, so the message is seen and reaches serial.
 pub fn show_current_for_panic() {
     let mut console = CONSOLE.lock();
+    if console.windowed {
+        // Take the screen back from the windowed desktop, so the message shows as text.
+        console.windowed = false;
+        WINDOWED.store(false, Ordering::Release);
+        display::set_windowed(false);
+        // Not a slot: the screen below is shown (drawn) whichever it is.
+        console.visible = usize::MAX;
+    }
     let slot = task::current();
     let Console { boot, screens, .. } = &mut *console;
     let slot = if screen_of(boot, screens, slot).is_some() { slot } else { task::BOOT };
@@ -519,14 +562,27 @@ pub fn create_screen(slot: usize) -> bool {
     if slot == task::BOOT || slot >= MAX_TASKS {
         return true;
     }
-    let (width, height) = display::size();
+    let windowed = CONSOLE.lock().windowed;
+    let (width, height) = if windowed { CONSOLE.lock().new_grid } else { display::size() };
     let Some(screen) = Screen::try_new(width, height, theme::attr(Item::Shell)) else { return false };
     let mut screen = Box::new(screen);
     let mut console = CONSOLE.lock();
-    // The display may have changed while the screen was made.
-    let (width, height) = display::size();
-    let rows = console.screen_rows();
-    screen.resize(width, height, rows);
+    if console.windowed {
+        // A window's content: the desktop sizes it (`resize_screen`) and draws it.
+        let (width, height) = console.new_grid;
+        if !screen.resize(width, height, height) {
+            return false;
+        }
+        screen.set_tracking(true);
+    } else {
+        // The display may have changed while the screen was made.
+        let (width, height) = display::size();
+        let rows = console.screen_rows();
+        if !screen.resize(width, height, rows) {
+            return false;
+        }
+    }
+    VIEW_GEN[slot].store(0, Ordering::Release);
     console.screens[slot] = Some(screen);
     true
 }
@@ -602,6 +658,10 @@ pub fn set_display(request: display::Request) -> Result<display::Mode, alloc::st
     }
     let mut console = CONSOLE.lock();
     let mode = display::set(request)?;
+    if console.windowed {
+        // The desktop lays its windows out again and sizes their screens.
+        return Ok(mode);
+    }
     console.fit_screens();
     let visible = console.visible;
     // The serial terminal shows the same text as before, unless the taskbar moved.
@@ -622,6 +682,9 @@ pub fn retheme(old_shell: u8, new_shell: u8, palette: [[u8; 3]; 16], cursor: Cur
     }
     display::set_cursor_shape(cursor);
     display::set_palette(palette);
+    if console.windowed {
+        return;
+    }
     let visible = console.visible;
     let desktop = console.desktop;
     console.show_on(visible, desktop && old_shell != new_shell);
@@ -708,6 +771,83 @@ pub fn row_text(slot: usize, row: usize) -> Option<alloc::string::String> {
     let screen = console.current_or(slot)?;
     let bytes = screen.row_bytes(row);
     Some(alloc::string::String::from_utf8_lossy(&bytes).trim_end().into())
+}
+
+// --- The windowed desktop (`wm/`) ---
+
+/// Turns the windowed desktop's screen handling on or off (see the module comment). On: no
+/// screen writes through any more, every screen notes its changed cells, and new screens get
+/// `new_grid` (columns, rows). Off: the screens are fitted to the display again and screen
+/// `show` is shown. The caller (the desktop) switches the display itself
+/// (`display::set_windowed`).
+pub fn set_windowed(on: bool, new_grid: (usize, usize), show: usize) {
+    let mut console = CONSOLE.lock();
+    console.windowed = on;
+    console.new_grid = (new_grid.0.max(1), new_grid.1.max(1));
+    WINDOWED.store(on, Ordering::Release);
+    console.boot.on_hardware = false;
+    console.boot.set_tracking(on);
+    for screen in console.screens.iter_mut().flatten() {
+        screen.on_hardware = false;
+        screen.set_tracking(on);
+    }
+    if on {
+        console.visible = show;
+        let _ = console.serial.write_str("\x1b[r");
+        console.show_on(show, true);
+    } else {
+        console.fit_screens();
+        console.show_on(show, true);
+    }
+}
+
+/// The size of screens made from now on, on the windowed desktop.
+pub fn set_new_grid(cols: usize, rows: usize) {
+    CONSOLE.lock().new_grid = (cols.max(1), rows.max(1));
+}
+
+/// Gives task `slot`'s screen `cols` x `rows` cells (its window's client area), keeping what it
+/// shows at the top left; the task sees a new `generation` and lays itself out again. False if
+/// there is no such screen or the heap cannot hold it (the old size stays).
+pub fn resize_screen(slot: usize, cols: usize, rows: usize) -> bool {
+    let mut console = CONSOLE.lock();
+    let Some(screen) = console.current_or(slot) else { return false };
+    if screen.grid() == (cols, rows) {
+        return true;
+    }
+    if !screen.resize(cols, rows, rows) {
+        return false;
+    }
+    let is_visible = console.visible == slot;
+    if let Some(gen) = VIEW_GEN.get(slot) {
+        gen.fetch_add(1, Ordering::AcqRel);
+    }
+    if is_visible && console.windowed {
+        // The serial terminal shows the new layout.
+        console.show_on(slot, true);
+    }
+    true
+}
+
+/// Task `slot`'s screen size (columns, rows), if it has a screen.
+#[cfg_attr(not(feature = "qemu-test"), allow(dead_code))]
+pub fn screen_size(slot: usize) -> Option<(usize, usize)> {
+    CONSOLE.lock().current_or(slot).map(|s| s.grid())
+}
+
+/// Hands the changed runs of cells of task `slot`'s screen to `f` (row, first column, end
+/// column) and forgets them. Returns the cursor: Some((row, column)) if it is shown.
+pub fn take_damage(slot: usize, f: impl FnMut(usize, usize, usize)) -> Option<(usize, usize)> {
+    let mut console = CONSOLE.lock();
+    let screen = console.current_or(slot)?;
+    screen.take_damage(f);
+    screen.cursor_visible().then(|| screen.position())
+}
+
+/// Copies cells of `row` of task `slot`'s screen, from column `col`, into `out`. Returns how
+/// many there were (0 if no such screen or row).
+pub fn copy_cells(slot: usize, row: usize, col: usize, out: &mut [u16]) -> usize {
+    CONSOLE.lock().current_or(slot).map_or(0, |s| s.copy_cells(row, col, out))
 }
 
 #[doc(hidden)]

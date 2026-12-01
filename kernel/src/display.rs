@@ -189,6 +189,12 @@ pub struct Fb {
     /// Where the cell at row 0, column 0 starts, in pixels.
     left: usize,
     top: usize,
+    /// The area asked for (in pixels, at most the mode's size), centered in the mode: the
+    /// windowed desktop draws on all of it, not just on the whole cells.
+    area_x: usize,
+    area_y: usize,
+    area_w: usize,
+    area_h: usize,
     pub cell_w: usize,
     pub cell_h: usize,
     /// The text grid that fits.
@@ -229,6 +235,10 @@ impl Fb {
             format,
             left: (width - area_w) / 2 + (area_w - cols * cell_w) / 2,
             top: (height - area_h) / 2 + (area_h - rows * cell_h) / 2,
+            area_x: (width - area_w) / 2,
+            area_y: (height - area_h) / 2,
+            area_w,
+            area_h,
             cell_w,
             cell_h,
             cols,
@@ -322,6 +332,27 @@ impl Fb {
                 let on = bits & (0x80 >> self.col_map[x]) != 0;
                 unsafe { self.write(line + x * self.bytes_pp, if on { fg } else { bg }) };
             }
+        }
+    }
+
+    /// Copies one row of 0x00RRGGBB pixels to the framebuffer at `x`, `y` (framebuffer pixels),
+    /// converted to the mode's pixel format. 32 bits per pixel in that very format is a plain
+    /// copy (write-combined memory takes whole rows best); the rest is converted pixel by pixel.
+    /// The caller keeps the row inside the mode.
+    fn write_row(&self, x: usize, y: usize, rgb: &[u32]) {
+        let addr = self.addr(x, y);
+        if self.bytes_pp == 4 && self.format == PixelFormat::RGB32 {
+            unsafe { core::ptr::copy_nonoverlapping(rgb.as_ptr(), addr as *mut u32, rgb.len()) };
+            return;
+        }
+        let mut last = u32::MAX;
+        let mut value = 0;
+        for (i, &color) in rgb.iter().enumerate() {
+            if color != last {
+                last = color;
+                value = self.format.pixel([(color >> 16) as u8, (color >> 8) as u8, color as u8]);
+            }
+            unsafe { self.write(addr + i * self.bytes_pp, value) };
         }
     }
 
@@ -437,6 +468,12 @@ struct Display {
     /// The scale of the last graphics mode, used when a new one is asked for without one.
     scale: u32,
     pointer: Pointer,
+    /// The windowed desktop draws the framebuffer (`blit`): no text cells, text cursor or
+    /// pointer are drawn here, and a new palette does not clear the screen.
+    windowed: bool,
+    /// Counts framebuffers: changes with every mode switch, under the lock, so a `blit` made
+    /// for an old framebuffer is refused.
+    fb_gen: u64,
 }
 
 static DISPLAY: SpinLock<Display> = SpinLock::new(Display {
@@ -455,6 +492,8 @@ static DISPLAY: SpinLock<Display> = SpinLock::new(Display {
     preferred: None,
     scale: MIN_SCALE,
     pointer: Pointer { want: None, highlight: true, fallback: 0x70, under_box: None, under: Vec::new(), cell: None },
+    windowed: false,
+    fb_gen: 0,
 });
 
 /// Counts changes of the display mode and of the looks, so full-screen code (the editors, the
@@ -495,7 +534,7 @@ impl Display {
     /// off if it overlaps). In text mode the highlighted cell keeps its highlight.
     fn put_raw(&mut self, row: usize, col: usize, cell: u16) {
         let (cols, rows) = (self.mode.cols, self.mode.rows);
-        if row >= rows || col >= cols {
+        if row >= rows || col >= cols || self.windowed {
             return;
         }
         let Some(fb) = &self.fb else {
@@ -612,7 +651,7 @@ impl Display {
 
     /// Draws the pointer where it is wanted (if it is not drawn already).
     fn show_pointer(&mut self) {
-        if self.pointer.under_box.is_some() || self.pointer.cell.is_some() {
+        if self.windowed || self.pointer.under_box.is_some() || self.pointer.cell.is_some() {
             return;
         }
         let Some((x, y)) = self.pointer.want else { return };
@@ -665,6 +704,9 @@ impl Display {
     /// Graphics modes: `n` pixels from (x, y) (area pixels), colors from `rgb(i)` (0x00RRGGBB),
     /// clipped to the text area. The cells drawn over are marked so they are drawn again next.
     fn pixel_span(&mut self, x: usize, y: usize, n: usize, rgb: impl Fn(usize) -> u32) {
+        if self.windowed {
+            return;
+        }
         let Some(fb) = &self.fb else { return };
         let (left, top, w, h) = fb.area();
         if x >= w || y >= h {
@@ -702,6 +744,9 @@ impl Display {
 
     fn cursor(&mut self, row: usize, col: usize, visible: bool) {
         let (cols, rows) = (self.mode.cols, self.mode.rows);
+        if self.windowed {
+            return;
+        }
         if self.fb.is_none() {
             let height = if self.text_rows50() { 8 } else { 16 };
             let (start, end) = match self.shape {
@@ -752,6 +797,12 @@ impl Display {
 
     /// Graphics modes: clears the framebuffer, so everything is drawn again.
     fn invalidate(&mut self) {
+        if self.windowed {
+            // The desktop draws everything again itself (it watches `generation`).
+            self.drawn.fill(0);
+            self.cursor = None;
+            return;
+        }
         if let Some(fb) = &self.fb {
             fb.fill(0);
             self.drawn.fill(0);
@@ -820,6 +871,7 @@ impl Display {
             vbe::dispi_disable();
         }
         vbe::set_text_mode(rows50);
+        self.fb_gen += 1;
         self.fb = None;
         self.drawn = Vec::new();
         self.cursor = None;
@@ -859,6 +911,7 @@ impl Display {
             },
         };
         crate::paging::set_write_combining(base as u64, pitch as u64 * hw_height as u64);
+        self.fb_gen += 1;
         let fb = Fb::new(base as usize, pitch as usize, bpp, hw_width, hw_height, format, (width, height), scale, &self.palette);
         fb.fill(0);
         self.fb = Some(fb);
@@ -1050,6 +1103,99 @@ pub fn pointer_box() -> Option<(usize, usize, usize, usize)> {
 #[cfg_attr(not(feature = "qemu-test"), allow(dead_code))]
 pub fn pointer_cell() -> Option<(usize, usize)> {
     DISPLAY.lock().pointer.cell.map(|(r, c, _)| (r, c))
+}
+
+// --- The windowed desktop (`wm/`) ---
+
+/// What the windowed desktop draws on: the area asked for (in pixels), the text scale, the
+/// framebuffer it is in (see `blit`) and its pixel depth.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Desk {
+    pub width: usize,
+    pub height: usize,
+    pub scale: u32,
+    pub fb_gen: u64,
+    pub bpp: u32,
+}
+
+/// The current graphics mode as the windowed desktop sees it, or `None` in text mode.
+pub fn desk() -> Option<Desk> {
+    let d = DISPLAY.lock();
+    let fb = d.fb.as_ref()?;
+    let Request::Graphics { scale, .. } = d.mode.request else { return None };
+    Some(Desk { width: fb.area_w, height: fb.area_h, scale, fb_gen: d.fb_gen, bpp: d.mode.bpp })
+}
+
+/// Hands the screen to the windowed desktop (`on`) or takes it back. While it is on, nothing
+/// here draws (cells, the text cursor, the pointer, pixels): the desktop draws everything with
+/// `blit`. Turning it off clears the framebuffer and forgets what the cells showed, so the
+/// next screen shown is drawn in full.
+pub fn set_windowed(on: bool) {
+    let mut d = DISPLAY.lock();
+    if on {
+        d.hide_pointer();
+        d.pointer.want = None;
+        d.cursor = None;
+        d.windowed = true;
+    } else {
+        d.windowed = false;
+        d.invalidate();
+    }
+}
+
+/// Copies the rectangle (`x`, `y`, `w`, `h`) of `src` (0x00RRGGBB pixels, `pitch` pixels per
+/// row, the same rectangle of the desktop's area) to the framebuffer. Works in strips of rows,
+/// each under the display lock (so it is short with interrupts off, and a mode switch never
+/// meets a half-copied strip). Returns false, having copied part or nothing, if the framebuffer
+/// is not `fb_gen` any more or the desktop is not on: the caller draws again for the new mode.
+pub fn blit(fb_gen: u64, src: &[u32], pitch: usize, (x, y, w, h): (usize, usize, usize, usize)) -> bool {
+    if w == 0 || h == 0 {
+        return true;
+    }
+    let mut row = 0;
+    while row < h {
+        let d = DISPLAY.lock();
+        let Some(fb) = d.fb.as_ref().filter(|_| d.windowed && d.fb_gen == fb_gen) else { return false };
+        // Never outside the area or the source, whatever the caller asked.
+        if x + w > fb.area_w || y + h > fb.area_h || pitch < x + w || src.len() < (y + h - 1) * pitch + x + w {
+            return false;
+        }
+        // About 0.2 ms per strip in QEMU: 128 Ki pixels copied, or 32 Ki converted.
+        let budget = if fb.bytes_pp == 4 && fb.format == PixelFormat::RGB32 { 128 * 1024 } else { 32 * 1024 };
+        let n = (budget / w).clamp(1, h - row);
+        for r in row..row + n {
+            let start = (y + r) * pitch + x;
+            fb.write_row(fb.area_x + x, fb.area_y + y + r, &src[start..start + w]);
+        }
+        drop(d);
+        row += n;
+    }
+    true
+}
+
+/// The RGB values of the 16 colors.
+pub fn palette() -> [[u8; 3]; 16] {
+    DISPLAY.lock().palette
+}
+
+/// The video BIOS's 8x16 font, if it gave one (a copy: 4 KiB).
+pub fn font_box() -> Option<alloc::boxed::Box<[u8; 4096]>> {
+    let d = DISPLAY.lock();
+    if !d.has_font {
+        return None;
+    }
+    let mut font = alloc::boxed::Box::new([0u8; 4096]);
+    font.copy_from_slice(&d.font);
+    Some(font)
+}
+
+/// Graphics modes with 32 bits per pixel: the pixel at (x, y) of the windowed desktop's area,
+/// as 0x00RRGGBB (for the self-tests).
+#[cfg_attr(not(feature = "qemu-test"), allow(dead_code))]
+pub fn desk_pixel(x: usize, y: usize) -> Option<u32> {
+    let d = DISPLAY.lock();
+    let fb = d.fb.as_ref().filter(|_| d.mode.bpp == 32)?;
+    (x < fb.area_w && y < fb.area_h).then(|| fb.pixel(fb.area_x + x, fb.area_y + y) & 0x00FF_FFFF)
 }
 
 /// Puts the cursor at `row`, `col`, or hides it.
