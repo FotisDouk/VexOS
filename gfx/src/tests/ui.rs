@@ -1,0 +1,399 @@
+//! The chrome: units, colours and the derived shades, text cutting and the fallbacks, and the
+//! measures of windows, the taskbar and the Start menu, checked against the design's numbers.
+
+use super::{Buf, Lcg};
+use crate::rect::Rect;
+use crate::text::Font;
+use crate::ui::preset::Preset;
+use crate::ui::startmenu::{self, Nav, Row};
+use crate::ui::taskbar::{self, Layout};
+use crate::ui::window::{self, Button, Chrome, Frame};
+use crate::ui::{contrast, lerp, wallpaper, Icon, Scale, UiText, Weight};
+use crate::uifont::{UiFont, UI_FONT_DATA};
+
+/// An 8x16 test font: every glyph but 0 and space is a block of rows 2..14, columns 1..7.
+pub(super) fn font8x16() -> alloc::vec::Vec<u8> {
+    let mut d = alloc::vec![0u8; 256 * 16];
+    for ch in 1..256 {
+        if ch == 32 {
+            continue;
+        }
+        for r in 2..14 {
+            d[ch * 16 + r] = 0b0111_1110;
+        }
+    }
+    d
+}
+
+fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect::new(x, y, w, h)
+}
+
+#[test]
+fn units_round_like_the_display() {
+    let s = |p| Scale::new(p);
+    assert_eq!([s(100).px(4), s(150).px(1), s(150).px(3), s(200).px(40), s(125).px(16)], [4, 2, 5, 80, 20]);
+    assert_eq!(s(150).px(-3), -5);
+    assert_eq!((Scale::new(50).percent(), Scale::new(900).percent()), (100, 800));
+    // edges, not sizes: adjacent boxes share their edge at any scale
+    for p in [100, 125, 150, 175, 333, 800] {
+        let a = s(p).rect(10, 0, 4, 0, 7, 3);
+        let b = s(p).rect(10, 0, 11, 0, 5, 3);
+        assert_eq!(a.right(), b.x as i64, "{p}");
+    }
+    assert_eq!(Scale::new(800).px(i32::MAX), i32::MAX);
+}
+
+/// The classic values of the design's section 1.1.
+#[test]
+fn derived_shades_match_the_design() {
+    let l = Preset::Classic.look();
+    let f = l.window.bg;
+    assert_eq!(f, 0xC0C0C0);
+    assert_eq!([l.hi(f), l.lo(f), l.hover(f), l.pressed(f)], [0xD7D7D7, 0x787878, 0xC5C5C5, 0xA8A8A8]);
+    let bar = l.window_active.bg;
+    assert_eq!(bar, 0x1C3F94);
+    assert_eq!([l.lighten(bar, 40), l.darken(bar, 40)], [0x3F5DA4, 0x18367D]);
+    assert_eq!(l.darken(l.button_close.bg, 40), 0x982125);
+    assert_eq!(l.menu_dim(), 0x4C4C4C);
+    assert_eq!(lerp(0, 0xC0C0C0, 102), 0x4C4C4C);
+    let base = l.desktop.bg;
+    assert_eq!(base, 0x0F7480);
+    assert_eq!(wallpaper::dot_color(&l, base), 0x0E6A74);
+    assert_eq!([l.lighten(base, 16), l.darken(base, 40)], [0x1E7C87, 0x0D626C]);
+}
+
+/// The contrast table of the design's section 1.2 (ratios x 10, as printed there).
+#[test]
+fn contrast_matches_the_design() {
+    use Preset::*;
+    let ratio = |a: u32, b: u32| (contrast(a, b) + 5) / 10;
+    let table: [(&str, [u32; 5]); 11] = [
+        ("desktop", [55, 181, 117, 115, 133]),
+        ("desktop.selected", [96, 102, 87, 115, 133]),
+        ("taskbar", [115, 66, 117, 115, 90]),
+        ("taskbar.active", [96, 102, 87, 115, 133]),
+        ("taskbar.clock", [115, 119, 190, 115, 73]),
+        ("switcher", [115, 66, 117, 115, 90]),
+        ("window", [115, 66, 190, 115, 90]),
+        ("window.inactive", [64, 100, 117, 47, 75]),
+        ("content", [210, 100, 190, 115, 210]),
+        ("menu", [115, 66, 190, 115, 90]),
+        ("button.close", [65, 65, 59, 155, 78]),
+    ];
+    for (name, want) in table {
+        for (k, p) in [Classic, Dark, Light, Amber, Vga].into_iter().enumerate() {
+            let l = p.look();
+            let pair = match name {
+                "desktop" => l.desktop,
+                "desktop.selected" => l.desktop_selected,
+                "taskbar" => l.taskbar,
+                "taskbar.active" => l.taskbar_active,
+                "taskbar.clock" => l.taskbar_clock,
+                "switcher" => l.switcher,
+                "window" => l.window,
+                "window.inactive" => l.window_inactive,
+                "content" => l.content,
+                "menu" => l.menu,
+                _ => l.button_close,
+            };
+            let got = ratio(pair.fg, pair.bg);
+            assert!(got.abs_diff(want[k]) <= 1, "{name} in {}: {got} want {}", p.name(), want[k]);
+            assert!(contrast(pair.fg, pair.bg) >= 450, "{name} in {}", p.name());
+        }
+    }
+    // dimmed text at least 3:1, selections and the title bars 4.5:1, in every preset
+    for p in Preset::ALL {
+        let l = p.look();
+        assert!(contrast(l.menu_dim(), l.menu.bg) >= 300, "{}", p.name());
+        assert!(contrast(l.content_dim(), l.content.bg) >= 300, "{}", p.name());
+        assert!(contrast(taskbar::minimised_title(&l), l.taskbar.bg) >= 300, "{}", p.name());
+        for pair in [l.window_active, l.menu_selected, l.content_selected, l.switcher_selected] {
+            assert!(contrast(pair.fg, pair.bg) >= 450, "{}", p.name());
+        }
+    }
+}
+
+#[test]
+fn no_icon_uses_the_accent() {
+    // rule 2: the icons' letters map to theme items only; with an accent no item has, none of the
+    // icons draws it
+    let mut l = Preset::Classic.look();
+    l.accent = 0x123456;
+    let icons = [
+        Icon::TERMINAL, Icon::FILES, Icon::EDITOR, Icon::HEX, Icon::PAINT, Icon::IMAGE_VIEWER, Icon::DEMO_3D,
+        Icon::MODEL_VIEWER, Icon::TASKS, Icon::FOLDER, Icon::TEXT, Icon::VEX, Icon::PICTURE, Icon::MODEL, Icon::RAW,
+    ];
+    for icon in icons {
+        let mut buf = Buf::new(32, 32, 32);
+        icon.draw(&mut buf.canvas(), &l, Scale::new(200), 0, 0, 1, false);
+        assert!(!buf.v.contains(&0x123456), "{icon:?}");
+        assert!(buf.v.iter().any(|&p| p != 0), "{icon:?} draws something");
+        for row in icon.map() {
+            assert_eq!(row.len(), 16);
+            assert!(row.bytes().all(|b| b".oblldpkwst".contains(&b)), "{icon:?}: {row}");
+        }
+    }
+}
+
+#[test]
+fn cutting_with_dots() {
+    let f = UiFont::parse(UI_FONT_DATA).unwrap();
+    let t = UiText::new(Some(&f), None, Scale::NORMAL);
+    let title = b"Terminal - /home/a-very-long-folder-name/and-more";
+    let full = t.width(Weight::Bold, title);
+    let fit = t.fit(Weight::Bold, title, full);
+    assert_eq!((fit.len, fit.dots, fit.width), (title.len(), false, full));
+    for max in [0, 5, 13, 40, 100, 200, full - 1] {
+        let fit = t.fit(Weight::Bold, title, max);
+        assert!(fit.width <= max, "{max}");
+        if fit.dots {
+            assert_eq!(fit.width, t.width(Weight::Bold, &title[..fit.len]) + t.width(Weight::Bold, b"..."));
+            assert_ne!(title[..fit.len].last(), Some(&b' '));
+            // one more character would not fit
+            let more = t.width(Weight::Bold, &title[..fit.len + 1]) + t.width(Weight::Bold, b"...");
+            assert!(more > max || title[fit.len] == b' ', "{max}");
+        } else {
+            assert_eq!(fit.len, 0);
+        }
+    }
+    // the cut is drawn: nothing past the space
+    let mut buf = Buf::new(100, 16, 104);
+    let w = t.draw_fit(&mut buf.canvas(), Weight::Regular, 0, 0, 60, title, 0xFFFFFF);
+    assert!(w <= 60);
+    assert!((0..16).all(|y| (60..100).all(|x| buf.v[y * 104 + x] == 0)));
+    assert!(buf.padding_intact());
+}
+
+#[test]
+fn fallbacks() {
+    let bios_data = font8x16();
+    let bios = Font::new(8, 16, &bios_data).unwrap();
+    let f = UiFont::parse(UI_FONT_DATA).unwrap();
+    // fallback 2: 8 u per character, the same 16 u line box, bold the same width
+    for p in [100, 150, 200] {
+        let s = Scale::new(p);
+        let t = UiText::fallback(Some(bios), s);
+        assert!(!t.has_ui_font());
+        assert_eq!(t.width(Weight::Regular, b"01/12/2026"), 10 * s.px(8));
+        assert_eq!(t.width(Weight::Bold, b"Start"), 5 * s.px(8));
+        assert_eq!(t.line(), s.px(16));
+        // no font at all is fallback 2 as well
+        assert!(!UiText::new(None, Some(bios), s).has_ui_font());
+    }
+    // fallback 2 bold: the second strike 1 u to the right
+    let t = UiText::fallback(Some(bios), Scale::new(200));
+    let mut buf = Buf::new(32, 32, 32);
+    t.draw(&mut buf.canvas(), Weight::Bold, 0, 0, b"A", 0xFFFFFF);
+    // the test glyph covers columns 1..7 of 8, so at 200% 2..14, and bold adds 2 more
+    let row: alloc::vec::Vec<bool> = (0..32).map(|x| buf.v[10 * 32 + x] != 0).collect();
+    assert_eq!(row.iter().position(|&b| b), Some(2));
+    assert_eq!(row.iter().rposition(|&b| b), Some(15));
+    // fallback 1: a character the UI font lacks takes a cell of the 8x16 font
+    let t = UiText::new(Some(&f), Some(bios), Scale::NORMAL);
+    assert_eq!(t.width(Weight::Regular, &[0x10, 0xB0]), 16);
+    let mut buf = Buf::new(16, 16, 16);
+    t.draw(&mut buf.canvas(), Weight::Regular, 0, 0, &[0xDB], 0xFFFFFF);
+    assert!(buf.v[2 * 16 + 1] != 0 && buf.v[13 * 16 + 6] != 0 && buf.v[16 + 1] == 0);
+}
+
+#[test]
+fn window_parts_at_100_and_200() {
+    for p in [100, 200] {
+        let s = Scale::new(p);
+        let k = p as i32 / 100;
+        let outer = r(10, 20, 648 * k, 432 * k);
+        let w = window::parts(outer, s, Frame::Normal);
+        assert_eq!(w.bar, r(10 + 4 * k, 20 + 4 * k, 640 * k, 24 * k));
+        assert_eq!(w.client, r(10 + 4 * k, 20 + 28 * k, 640 * k, 400 * k), "80x25 cells at {p}%");
+        assert_eq!(w.close, r(10 + 644 * k - 28 * k, 20 + 4 * k, 28 * k, 24 * k));
+        assert_eq!(w.maximise.right(), w.close.x as i64);
+        assert_eq!(w.minimise.right(), w.maximise.x as i64);
+        assert_eq!(w.minimise.w, 28 * k);
+        assert_eq!(w.icon, r(10 + 8 * k, 20 + 8 * k, 16 * k, 16 * k));
+        assert_eq!((w.title.x, w.title.y, w.title.h), (10 + 32 * k, 20 + 8 * k, 16 * k));
+        assert_eq!(w.title.right(), w.minimise.x as i64 - 8 * k as i64);
+        let m = window::parts(r(0, 0, 1024 * k, 728 * k), s, Frame::Maximised);
+        assert_eq!(m.bar, r(0, 0, 1024 * k, 24 * k));
+        assert_eq!(m.client, r(0, 25 * k, 1024 * k, 703 * k));
+        let sl = window::parts(r(0, 0, 512 * k, 728 * k), s, Frame::SnappedLeft);
+        assert_eq!(sl.client.right(), 511 * k as i64);
+    }
+    // the minimum window still has a title area (72 u at 100%) and never inverted rectangles
+    let w = window::parts(r(0, 0, 200, 120), Scale::NORMAL, Frame::Normal);
+    assert_eq!(w.title.w, 200 - 8 - 28 - 84 - 8);
+    let tiny = window::parts(r(0, 0, 3, 3), Scale::NORMAL, Frame::Normal);
+    for part in [tiny.bar, tiny.title, tiny.close, tiny.client, tiny.icon] {
+        assert!(part.w >= 0 && part.h >= 0);
+    }
+}
+
+#[test]
+fn window_pixels() {
+    let l = Preset::Classic.look();
+    let f = UiFont::parse(UI_FONT_DATA).unwrap();
+    let t = UiText::new(Some(&f), None, Scale::NORMAL);
+    let mut buf = Buf::new(300, 120, 300);
+    let chrome = Chrome { title: b"notes.txt - Text Editor", icon: Icon::EDITOR, active: true, frame: Frame::Normal, buttons: [Button::Normal, Button::Hover, Button::Pressed], ring: false };
+    let w = window::draw(&mut buf.canvas(), &l, &t, Scale::NORMAL, r(0, 0, 300, 120), &chrome);
+    let px = |x: usize, y: usize| buf.v[y * 300 + x];
+    // outline, light edge, face, the bar
+    assert_eq!([px(0, 50), px(1, 50), px(2, 50), px(3, 50), px(4, 4)], [0, 0xD7D7D7, 0xC0C0C0, 0xC0C0C0, 0x1C3F94]);
+    assert_eq!([px(298, 50), px(50, 118)], [0x787878, 0x787878]);
+    // maximise hovered (bar lightened 40), close pressed (red darkened 40), minimise plain
+    assert_eq!(px(w.maximise.x as usize + 1, w.maximise.y as usize + 1), 0x3F5DA4);
+    assert_eq!(px(w.close.x as usize + 1, w.close.y as usize + 1), 0x982125);
+    assert_eq!(px(w.minimise.x as usize + 1, w.minimise.y as usize + 1), 0x1C3F94);
+    // the close glyph's corner pixels in white, centred: 28x24 -> offset 9, 7
+    assert_eq!(px(w.close.x as usize + 9, w.close.y as usize + 7), 0xFFFFFF);
+    // title text in white starts at bar x + 28
+    let text_cols: alloc::vec::Vec<usize> = (26..200).filter(|&x| (8..24).any(|y| px(x, y) == 0xFFFFFF)).collect();
+    assert!(*text_cols.first().unwrap() >= 32);
+    // inactive bar colours
+    let mut buf2 = Buf::new(300, 120, 300);
+    window::draw(&mut buf2.canvas(), &l, &t, Scale::NORMAL, r(0, 0, 300, 120), &Chrome { active: false, ..chrome });
+    assert_eq!(buf2.v[4 * 300 + 4], 0x5F5F5F);
+}
+
+#[test]
+fn taskbar_buttons_shrink_then_scroll() {
+    let s = Scale::NORMAL;
+    let screen = r(0, 0, 1024, 768);
+    let l = Layout::new(screen, s, 0, 0, false, 80);
+    assert_eq!(l.bar, r(0, 728, 1024, 40));
+    assert_eq!(l.start, r(4, 732, 80, 32));
+    assert_eq!(l.sliver, r(1016, 728, 8, 40));
+    assert_eq!(l.well, r(1024 - 12 - 96, 732, 96, 32));
+    assert_eq!(l.clock, r(1024 - 12 - 88, 732, 80, 32));
+    // 24 windows at 1024x768: 30 u each, no scrolling (M1.14)
+    let l = Layout::new(screen, s, 24, 0, false, 80);
+    assert_eq!((l.button_w, l.scrolls()), (30, false));
+    assert_eq!(l.button(0).unwrap().x, 88);
+    // 24 at 800x600 fit too (21 u), 26 scroll (M1.17); with the Task View button, 23 fit
+    let small = r(0, 0, 800, 600);
+    let l = Layout::new(small, s, 24, 0, false, 80);
+    assert_eq!((l.button_w, l.scrolls()), (21, false));
+    assert!(!Layout::new(small, s, 25, 0, false, 80).scrolls());
+    assert!(Layout::new(small, s, 26, 0, false, 80).scrolls());
+    assert!(!Layout::new(small, s, 23, 0, true, 80).scrolls());
+    assert!(Layout::new(small, s, 24, 0, true, 80).scrolls());
+    assert_eq!(Layout::new(small, s, 1, 0, true, 80).button(0).unwrap().x, 124);
+    // at 200% everything doubles
+    let l2 = Layout::new(r(0, 0, 1600, 1200), Scale::new(200), 24, 0, false, 160);
+    assert_eq!((l2.button_w, l2.bar.h, l2.start.w), (42, 80, 160));
+    // 1 to 30 windows (and more) on the screens of the criteria: never overlapping, inside the
+    // strip, at least 20 u, at most 160 u; when scrolling, the arrows sit at the ends
+    for (screen, p) in [(r(0, 0, 1024, 768), 100), (r(0, 0, 800, 600), 100), (r(0, 0, 1920, 1080), 100), (r(0, 0, 3840, 2160), 200), (r(0, 0, 800, 600), 200)] {
+        let s = Scale::new(p);
+        for tv in [false, true] {
+            for n in 1..=62 {
+                let l = Layout::new(screen, s, n, usize::MAX, tv, s.px(80));
+                assert!(l.button_w >= s.px(20) && l.button_w <= s.px(160), "{screen:?} {n}");
+                assert_eq!(l.first + l.shown, n, "scrolled to the end");
+                let mut last_right = l.task_view.unwrap_or(l.start).right();
+                if let Some(b) = l.back {
+                    assert!(b.x as i64 >= last_right + s.px(4) as i64);
+                    last_right = b.right();
+                }
+                for i in l.first..l.first + l.shown {
+                    let b = l.button(i).unwrap();
+                    assert!(b.x as i64 >= last_right + s.px(4) as i64, "{screen:?} {n} {i}");
+                    last_right = b.right();
+                }
+                assert!(l.button(l.first + l.shown).is_none());
+                let end = l.forward.map_or(l.well.x as i64, |f| f.x as i64);
+                assert!(last_right + s.px(4) as i64 <= end, "{screen:?} {n}");
+                if n <= 24 && screen.w >= 800 && p == 100 && !tv {
+                    assert!(!l.scrolls(), "{screen:?} {n}");
+                }
+                // keeping a button in view
+                let last = l.first_showing(0);
+                assert_eq!(last, 0);
+                let l0 = Layout::new(screen, s, n, 0, tv, s.px(80));
+                assert!(Layout::new(screen, s, n, l0.first_showing(n - 1), tv, s.px(80)).button(n - 1).is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn clock_width_is_at_least_80_u() {
+    let f = UiFont::parse(UI_FONT_DATA).unwrap();
+    let t = UiText::new(Some(&f), None, Scale::NORMAL);
+    assert_eq!(taskbar::clock_width(&t, Scale::NORMAL, &[b"14:05", b"01/12/2026"]), 80);
+    let bios_data = font8x16();
+    let fb = UiText::fallback(Font::new(8, 16, &bios_data), Scale::new(200));
+    assert_eq!(taskbar::clock_width(&fb, Scale::new(200), &[b"14:05:09", b"01/12/2026"]), 160);
+}
+
+#[test]
+fn start_menu_measures_and_keys() {
+    let rows = &startmenu::M1_ROWS;
+    assert_eq!(startmenu::full_height(rows), 332);
+    let work = r(0, 0, 1024, 728);
+    assert_eq!(startmenu::rect(work, Scale::NORMAL, rows), r(0, 728 - 332, 320, 332));
+    assert_eq!(startmenu::rect(r(0, 0, 2048, 1456), Scale::new(200), rows), r(0, 1456 - 664, 640, 664));
+    // 400x300 u: the work area is 260 u tall, the menu 252 and cut
+    let small = r(0, 0, 400, 260);
+    let m = startmenu::rect(small, Scale::NORMAL, rows);
+    assert_eq!(m.h, 252);
+    // hit tests: the first row starts 4 u in
+    let m = startmenu::rect(work, Scale::NORMAL, rows);
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4), Some(0));
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 3), None);
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 4 + 4), None, "a separator");
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 4 + 8), Some(5));
+    // keys
+    use Nav::*;
+    let nav = |f, k| startmenu::navigate(rows, f, k);
+    assert_eq!(nav(None, Down), Some(0));
+    assert_eq!(nav(None, Up), Some(12));
+    assert_eq!(nav(Some(3), Down), Some(5), "over the separator");
+    assert_eq!(nav(Some(12), Down), Some(0), "wraps");
+    assert_eq!(nav(Some(0), Up), Some(12));
+    assert_eq!((nav(Some(6), Home), nav(Some(6), End)), (Some(0), Some(12)));
+    assert_eq!(nav(None, Letter(b't')), Some(0));
+    assert_eq!(nav(Some(0), Letter(b'T')), Some(2));
+    assert_eq!(nav(Some(2), Letter(b't')), Some(0));
+    assert_eq!(nav(Some(2), Letter(b'z')), Some(2));
+    assert_eq!(nav(Some(2), Letter(b's')), Some(12));
+    let disabled = [Row::Separator, Row::Item { lead: startmenu::Lead::None, label: b"x", flyout: false, disabled: true }];
+    assert_eq!(startmenu::navigate(&disabled, None, Down), None);
+    // a cut menu scrolls to show the focused row
+    let ms = startmenu::rect(small, Scale::NORMAL, rows);
+    let first = startmenu::first_showing(ms, Scale::NORMAL, rows, 0, 12);
+    assert!(first > 0);
+    let mut seen = false;
+    for y in ms.y..ms.y + ms.h {
+        seen |= startmenu::row_at(ms, Scale::NORMAL, rows, first, 50, y) == Some(12);
+    }
+    assert!(seen);
+}
+
+#[test]
+fn drawing_never_panics_or_spills() {
+    let f = UiFont::parse(UI_FONT_DATA).unwrap();
+    let bios_data = font8x16();
+    let bios = Font::new(8, 16, &bios_data);
+    let mut rng = Lcg(99);
+    let mut buf = Buf::new(90, 70, 97);
+    for _ in 0..3000 {
+        let s = Scale::new(rng.range(100, 800) as u32);
+        let t = if rng.next() % 4 == 0 { UiText::fallback(bios, s) } else { UiText::new(Some(&f), bios, s) };
+        let l = Preset::ALL[rng.next() as usize % 5].look();
+        let rect = r(rng.wild(200), rng.wild(200), rng.wild(300), rng.wild(300));
+        let mut c = buf.canvas();
+        let frame = [Frame::Normal, Frame::Maximised, Frame::SnappedLeft, Frame::SnappedRight][rng.next() as usize % 4];
+        let chrome = Chrome { title: b"A title \xB0 long", icon: Icon::TERMINAL, active: rng.next() % 2 == 0, frame, buttons: [Button::Hover; 3], ring: true };
+        window::draw(&mut c, &l, &t, s, rect, &chrome);
+        crate::ui::shadow(&mut c, &l, s, rect);
+        let n = rng.range(0, 40) as usize;
+        let tl = Layout::new(rect, s, n, rng.next() as usize, rng.next() % 2 == 0, rng.wild(200));
+        let entries = [taskbar::Entry { title: b"x", icon: Icon::FILES, state: taskbar::State::Active, hover: false, pressed: false }; 40];
+        taskbar::draw(&mut c, &l, &t, s, &tl, &taskbar::Bar { entries: &entries[..n], start_open: true, start_hover: false, start_focus: true, clock: &[b"14:05", b"01/12/2026"] });
+        let m = startmenu::rect(rect, s, &startmenu::M1_ROWS);
+        startmenu::draw(&mut c, &l, &t, s, m, &startmenu::M1_ROWS, rng.next() as usize % 14, Some(3));
+        wallpaper::draw(&mut c, &l, s, r(rng.wild(100), rng.wild(100), rng.range(0, 400), rng.range(0, 400)));
+    }
+    assert!(buf.padding_intact());
+}

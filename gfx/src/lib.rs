@@ -10,6 +10,10 @@
 //! * [`text`]: glyph and text drawing with a [`Font`] that the caller passes in (the video BIOS's
 //!   8x16 today), stretched to any cell size with the same pixel mapping `kernel/src/display.rs`
 //!   uses.
+//! * [`uifont`]: the desktop's UI font, pre-rasterised 1-bit strikes read in place from
+//!   [`uifont::UI_FONT_DATA`] (font software under the SIL Open Font License, in `third_party/`).
+//! * [`ui`]: the windowed desktop's chrome: window frames, the taskbar, the Start menu, icons, the
+//!   default wallpaper and proportional text with measured widths and `...` cutting.
 //! * [`fixed`]: 16.16 fixed point, the sine table (angles as fractions of a turn) and [`Vec3`].
 //! * [`g3d`]: the 3D renderer ([`g3d::Renderer`]): transforms, a look-at camera, one light, near
 //!   and guard-band clipping, a depth buffer, flat, smooth, wireframe and textured triangles, and
@@ -38,6 +42,8 @@ pub mod g3d;
 pub mod obj;
 pub mod rect;
 pub mod text;
+pub mod ui;
+pub mod uifont;
 
 pub use canvas::{blend, Bitmap, Canvas, View};
 pub use fixed::Vec3;

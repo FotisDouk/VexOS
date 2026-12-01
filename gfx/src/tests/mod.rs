@@ -9,6 +9,9 @@ mod golden;
 mod obj;
 mod rect;
 mod text;
+mod ui;
+mod ui_golden;
+mod uifont;
 
 use crate::Canvas;
 

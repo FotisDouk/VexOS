@@ -20,7 +20,7 @@ const H: usize = 48;
 const BACKGROUND: u32 = 0x202830;
 
 /// A picture as a 24-bit bottom-up BMP.
-fn bmp_bytes(px: &[u32], w: usize, h: usize) -> Vec<u8> {
+pub(super) fn bmp_bytes(px: &[u32], w: usize, h: usize) -> Vec<u8> {
     let row = (w * 3).div_ceil(4) * 4;
     let size = 54 + row * h;
     let mut b = Vec::with_capacity(size);
