@@ -228,6 +228,10 @@ struct Xv {
     r: Rv,
 }
 
+/// The scratch memory [`Renderer::draw_mesh`] keeps per mesh vertex (for memory checks such as
+/// the `.obj` parser's).
+pub(crate) const SCRATCH_PER_VERTEX: usize = core::mem::size_of::<Xv>();
+
 /// The per-draw constants.
 struct Ctx<'t> {
     proj: Proj,

@@ -14,6 +14,8 @@
 //! * [`g3d`]: the 3D renderer ([`g3d::Renderer`]): transforms, a look-at camera, one light, near
 //!   and guard-band clipping, a depth buffer, flat, smooth, wireframe and textured triangles, and
 //!   the built-in shapes ([`g3d::shapes`]).
+//! * [`obj`]: the `.obj` model parser: a [`obj::Model`] of meshes ready for the renderer, every
+//!   error with its line number, and the memory it needs counted before loading.
 //!
 //! The rules, for every function:
 //! * **Integer only.** No `f32`/`f64` anywhere (the kernel target is soft-float).
@@ -33,6 +35,7 @@ extern crate alloc;
 pub mod canvas;
 pub mod fixed;
 pub mod g3d;
+pub mod obj;
 pub mod rect;
 pub mod text;
 

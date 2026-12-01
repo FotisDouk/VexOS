@@ -1,4 +1,4 @@
-//! Host tests. Shared helpers here; `rect`, `canvas`, `text`, `fixed` and `g3d` hold the tests,
+//! Host tests. Shared helpers here; `rect`, `canvas`, `text`, `fixed`, `g3d` and `obj` hold the tests,
 //! `golden` and `g3d_golden` whole scenes.
 
 mod canvas;
@@ -6,6 +6,7 @@ mod fixed;
 mod g3d;
 mod g3d_golden;
 mod golden;
+mod obj;
 mod rect;
 mod text;
 
