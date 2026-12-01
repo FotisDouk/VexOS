@@ -56,5 +56,6 @@ How it works inside
 About
   credits.txt            Who made the parts VexOS did not write, and
                          their licenses (the UI font).
+  licenses/open-sans.txt The UI font's license (SIL OFL 1.1).
 
 Every command also describes itself:  help <command>  or  <command> -h

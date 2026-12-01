@@ -15,8 +15,9 @@ The UI font
   (https://github.com/googlefonts/opensans)
 
   Licensed under the SIL Open Font License, Version 1.1. The full text is
-  in the source repository as third_party/fonts/open-sans/OFL.txt, and
-  at https://openfontlicense.org. The font data is not under the VexOS
+  on this disk as /docs/licenses/open-sans.txt, in the source repository
+  as third_party/fonts/open-sans/OFL.txt, and at
+  https://openfontlicense.org. The font data is not under the VexOS
   license, and the font may not be sold by itself.
 
 The 8x16 font of terminals and editors is not part of VexOS: it is read
