@@ -94,6 +94,7 @@ and a value it changes it at once, everywhere, and saves it:
   theme clock 12h                  an option
   theme preset dark                ready-made looks
   theme shell                      just shows one setting
+  theme accent #c04000             the one accent colour
   -r  --reset        back to the classic looks
   -n  --no-save      change the looks now, but do not save them
   -p  --page         pause after every screenful
@@ -105,7 +106,7 @@ The colored things:
   editor             the text in the text editor and the hex editor
   editor.status      the editors' status bar
   editor.dim         the ~ past the end of a file (text color only)
-  desktop            the home screen and the names of icons
+  desktop            the desktop's background and the names of icons
   desktop.header     the top row of the home screen
   desktop.hint       the row of key reminders
   desktop.message    messages and questions on the home screen
@@ -121,9 +122,28 @@ The colored things:
   taskbar.clock      the clock
   switcher           the Alt+Tab list
   switcher.selected  its highlighted entry
-"Text color only" items take their background from 'editor' or
-'desktop'. When 'shell' changes, text already on the screens in the old
-shell colors takes the new ones.
+The windowed desktop also uses:
+  window             window frames, dialogs and their buttons
+  window.active      the title bar of the window with the keyboard
+  window.inactive    the other title bars
+  window.border      the outline of windows, menus and buttons
+  content            text fields and lists
+  content.selected   the chosen row of a list
+  content.dim        hints in lists (text color only)
+  menu               menus and the Start menu
+  menu.selected      the chosen menu row
+  menu.dim           disabled menu rows and key hints (text color only)
+  button.close       the close button under the pointer
+  icon.editor icon.hex icon.3d icon.model icon.tasks
+                     the Text Editor, Hex Editor, 3D Demo, Model Viewer
+                     (and .obj files) and Task Manager icons
+content.dim and menu.dim start as 'derived': a shade between the text
+and the background of 'content' or 'menu'. Give a color to fix them, or
+'derived' to go back. The windowed desktop works out its edges, hover
+and pressed shades and shadows from these colors and the palette.
+"Text color only" items take their background from 'editor',
+'desktop', 'window', 'content' or 'menu'. When 'shell' changes, text
+already on the screens in the old shell colors takes the new ones.
 
 The palette: the 16 colors are 16 slots, and palette.<color> sets what a
 slot looks like, e.g. 'theme palette.yellow #ffb000' makes everything
@@ -135,10 +155,18 @@ Options:
   clock.seconds      on or off: the clock shows seconds
   clock.date         on or off: the taskbar shows the date
   cursor             underline or block: the shape of the cursor
+  accent             #rrggbb: the one accent colour of the windowed
+                     desktop (the focus ring, the Start mark, the line
+                     under the active taskbar button)
+  wallpaper          default (dots and a large V on the 'desktop'
+                     color) or none (only the 'desktop' color)
 
-Presets: classic (the blue desktop, light gray on black), dark, light and
-amber (an amber monochrome screen, through the palette). A preset sets
-every setting; change single ones afterwards.
+Presets: classic (a teal desktop, light gray windows with navy title
+bars, light gray on black in terminals), vga (the colors before that:
+the standard VGA palette and a blue desktop), dark, light and amber (an
+amber monochrome screen, through the palette). A preset sets every
+setting; change single ones afterwards. 'palette.<color> default' gives
+a color classic's value.
 
 Saved in /system/theme.cfg, one setting per line in the same form as the
 command, read at every start. You can edit it: settings it does not list

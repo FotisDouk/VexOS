@@ -4,8 +4,14 @@
 //! Saved in `/system/theme.cfg` by the `theme` command and read at boot. The file is text, one
 //! setting per line, so it can also be changed in the editor. Settings it does not mention keep
 //! their classic values.
+//!
+//! The presets' chrome colours (the windowed desktop's items, the palette, the accent) come from
+//! `gfx::ui::preset`, the design's table, so the host renders and the kernel draw alike;
+//! `Theme::look` resolves a theme for `gfx::ui`.
 
-use crate::display::{self, CursorShape, DEFAULT_PALETTE};
+use crate::display::{self, CursorShape};
+use gfx::ui::preset::{Items, Preset};
+use gfx::ui::IconColor;
 use crate::fs;
 use crate::sync::SpinLock;
 use crate::vga::{self, Color};
@@ -47,6 +53,22 @@ pub enum Item {
     TaskbarClock,
     Switcher,
     SwitcherSelected,
+    Window,
+    WindowActive,
+    WindowInactive,
+    WindowBorder,
+    Content,
+    ContentSelected,
+    ContentDim,
+    Menu,
+    MenuSelected,
+    MenuDim,
+    ButtonClose,
+    IconEditor,
+    IconHex,
+    Icon3d,
+    IconModel,
+    IconTasks,
 }
 
 /// A setting's name, whether it has a background color of its own (a "pair") or uses the one of
@@ -97,9 +119,25 @@ pub const ITEMS: &[ItemInfo] = &[
     pair(Item::TaskbarClock, "taskbar.clock", "the clock"),
     pair(Item::Switcher, "switcher", "the Alt+Tab list"),
     pair(Item::SwitcherSelected, "switcher.selected", "its highlighted entry"),
+    pair(Item::Window, "window", "window frames, dialogs, buttons"),
+    pair(Item::WindowActive, "window.active", "the focused window's title bar"),
+    pair(Item::WindowInactive, "window.inactive", "other title bars"),
+    on(Item::WindowBorder, "window.border", Item::Window, "outlines of windows and menus"),
+    pair(Item::Content, "content", "text fields and lists"),
+    pair(Item::ContentSelected, "content.selected", "the chosen list row"),
+    on(Item::ContentDim, "content.dim", Item::Content, "hints in content"),
+    pair(Item::Menu, "menu", "menus and the Start menu"),
+    pair(Item::MenuSelected, "menu.selected", "the chosen menu row"),
+    on(Item::MenuDim, "menu.dim", Item::Menu, "disabled rows, key hints"),
+    pair(Item::ButtonClose, "button.close", "the close button under the pointer"),
+    on(Item::IconEditor, "icon.editor", Item::Desktop, "Text Editor"),
+    on(Item::IconHex, "icon.hex", Item::Desktop, "Hex Editor"),
+    on(Item::Icon3d, "icon.3d", Item::Desktop, "3D Demo"),
+    on(Item::IconModel, "icon.model", Item::Desktop, "Model Viewer, .obj files"),
+    on(Item::IconTasks, "icon.tasks", Item::Desktop, "Task Manager"),
 ];
 
-const COUNT: usize = 28;
+const COUNT: usize = 44;
 const _: () = assert!(ITEMS.len() == COUNT);
 
 /// The options that are not colors: name, the values it takes, and what it does.
@@ -108,7 +146,25 @@ pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("clock.seconds", "off on", "the taskbar clock shows seconds"),
     ("clock.date", "on off", "the taskbar shows the date"),
     ("cursor", "underline block", "the shape of the cursor"),
+    ("accent", "#rrggbb", "the one accent colour (focus ring, Start mark)"),
+    ("wallpaper", "default none", "the windowed desktop's wallpaper"),
 ];
+
+/// The own byte of a text-colour-only item that follows its base (`content.dim`, `menu.dim`):
+/// the colour is worked out from the base pair (`derived`).
+const DERIVED: u8 = 0xF0;
+
+/// Items that may be `derived`.
+const DERIVABLE: [Item; 2] = [Item::ContentDim, Item::MenuDim];
+
+/// What the windowed desktop shows behind everything.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wallpaper {
+    /// The built-in picture: dots and a large V on the `desktop` background.
+    Default,
+    /// Only the `desktop` background colour.
+    None,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Theme {
@@ -119,22 +175,26 @@ pub struct Theme {
     pub clock_seconds: bool,
     pub clock_date: bool,
     pub cursor: CursorShape,
+    /// The accent colour as red, green and blue.
+    pub accent: [u8; 3],
+    pub wallpaper: Wallpaper,
 }
 
 impl Theme {
-    /// The looks the system always had: a blue desktop, light gray text on black.
+    /// The default looks (D-012): a teal desktop, light grey chrome, navy title bars, light gray
+    /// text on black in terminals. The same as `preset("classic")` (a self-test checks).
     pub const CLASSIC: Theme = Theme {
         colors: [
             vga::attr(LightGray, Black),
             vga::attr(LightGray, Black),
             vga::attr(Black, LightGray),
             DarkGray as u8,
-            vga::attr(White, Blue),
+            vga::attr(White, Cyan),
             vga::attr(Black, Cyan),
             vga::attr(LightCyan, Blue),
             vga::attr(Yellow, Blue),
-            vga::attr(Blue, White),
-            Yellow as u8,
+            vga::attr(White, Blue),
+            LightCyan as u8,
             LightGreen as u8,
             LightCyan as u8,
             LightGray as u8,
@@ -150,15 +210,33 @@ impl Theme {
             LightGreen as u8,
             vga::attr(Black, LightGray),
             vga::attr(White, Blue),
-            vga::attr(Black, Cyan),
+            vga::attr(Black, LightGray),
             vga::attr(Black, LightGray),
             vga::attr(White, Blue),
+            vga::attr(Black, LightGray),
+            vga::attr(White, Blue),
+            vga::attr(White, DarkGray),
+            Black as u8,
+            vga::attr(Black, White),
+            vga::attr(White, Blue),
+            DERIVED,
+            vga::attr(Black, LightGray),
+            vga::attr(White, Blue),
+            DERIVED,
+            vga::attr(White, Red),
+            LightBlue as u8,
+            LightRed as u8,
+            LightCyan as u8,
+            LightGreen as u8,
+            LightBlue as u8,
         ],
-        palette: DEFAULT_PALETTE,
+        palette: CLASSIC_PALETTE,
         clock_12h: false,
         clock_seconds: false,
         clock_date: true,
         cursor: CursorShape::Underline,
+        accent: [0x3A, 0x78, 0xE0],
+        wallpaper: Wallpaper::Default,
     };
 
     /// The full color byte of `item` (foreground-only items get their base's background).
@@ -166,9 +244,96 @@ impl Theme {
         let info = &ITEMS[item as usize];
         let own = self.colors[item as usize];
         match info.base {
+            Some(base) if own == DERIVED => self.colors[base as usize],
             Some(base) => (self.colors[base as usize] & 0xF0) | (own & 0x0F),
             None => own,
         }
+    }
+
+    /// A text-colour-only item that is `derived` (worked out from its base pair).
+    pub fn is_derived(&self, item: Item) -> bool {
+        ITEMS[item as usize].base.is_some() && self.colors[item as usize] == DERIVED
+    }
+
+    /// The theme for `gfx::ui`: every chrome item resolved to RGB through the palette.
+    pub fn look(&self) -> gfx::ui::Look {
+        let byte = |item: Item| self.attr(item);
+        let pair = |item: Item| {
+            let a = byte(item);
+            (a & 0x0F, a >> 4)
+        };
+        let fg = |item: Item| byte(item) & 0x0F;
+        let mut icons = [0u8; gfx::ui::ICON_COLORS];
+        for (k, item) in ICON_ITEMS {
+            icons[k as usize] = fg(item);
+        }
+        let items = Items {
+            shell: pair(Item::Shell),
+            desktop: pair(Item::Desktop),
+            desktop_selected: pair(Item::DesktopSelected),
+            desktop_frame: fg(Item::DesktopFrame),
+            taskbar: pair(Item::Taskbar),
+            taskbar_active: pair(Item::TaskbarActive),
+            taskbar_clock: pair(Item::TaskbarClock),
+            switcher: pair(Item::Switcher),
+            switcher_selected: pair(Item::SwitcherSelected),
+            window: pair(Item::Window),
+            window_active: pair(Item::WindowActive),
+            window_inactive: pair(Item::WindowInactive),
+            window_border: fg(Item::WindowBorder),
+            content: pair(Item::Content),
+            content_selected: pair(Item::ContentSelected),
+            menu: pair(Item::Menu),
+            menu_selected: pair(Item::MenuSelected),
+            button_close: pair(Item::ButtonClose),
+            icons,
+        };
+        let palette: [u32; 16] = core::array::from_fn(|i| {
+            let [r, g, b] = self.palette[i];
+            (r as u32) << 16 | (g as u32) << 8 | b as u32
+        });
+        let [r, g, b] = self.accent;
+        let mut look = gfx::ui::Look::from_indices(&palette, (r as u32) << 16 | (g as u32) << 8 | b as u32, &items);
+        let rgb = |item: Item| palette[(byte(item) & 0x0F) as usize];
+        if !self.is_derived(Item::ContentDim) {
+            look.content_dim = Some(rgb(Item::ContentDim));
+        }
+        if !self.is_derived(Item::MenuDim) {
+            look.menu_dim = Some(rgb(Item::MenuDim));
+        }
+        look
+    }
+
+    /// Sets the chrome items, the palette and the accent of a `gfx` preset.
+    fn set_look(&mut self, p: Preset) {
+        let it = p.items();
+        let mut pair = |item: Item, (f, b): (u8, u8)| self.colors[item as usize] = (b & 0x0F) << 4 | (f & 0x0F);
+        pair(Item::Shell, it.shell);
+        pair(Item::Desktop, it.desktop);
+        pair(Item::DesktopSelected, it.desktop_selected);
+        pair(Item::Taskbar, it.taskbar);
+        pair(Item::TaskbarActive, it.taskbar_active);
+        pair(Item::TaskbarClock, it.taskbar_clock);
+        pair(Item::Switcher, it.switcher);
+        pair(Item::SwitcherSelected, it.switcher_selected);
+        pair(Item::Window, it.window);
+        pair(Item::WindowActive, it.window_active);
+        pair(Item::WindowInactive, it.window_inactive);
+        pair(Item::Content, it.content);
+        pair(Item::ContentSelected, it.content_selected);
+        pair(Item::Menu, it.menu);
+        pair(Item::MenuSelected, it.menu_selected);
+        pair(Item::ButtonClose, it.button_close);
+        self.colors[Item::DesktopFrame as usize] = it.desktop_frame & 0x0F;
+        self.colors[Item::WindowBorder as usize] = it.window_border & 0x0F;
+        self.colors[Item::ContentDim as usize] = DERIVED;
+        self.colors[Item::MenuDim as usize] = DERIVED;
+        for (k, item) in ICON_ITEMS {
+            self.colors[item as usize] = it.icons[k as usize] & 0x0F;
+        }
+        let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+        self.palette = p.palette().map(rgb);
+        self.accent = rgb(p.accent());
     }
 
     fn find(name: &str) -> Option<&'static ItemInfo> {
@@ -185,6 +350,12 @@ impl Theme {
             let at = info.item as usize;
             let words: Vec<&str> = value.iter().copied().filter(|w| !w.eq_ignore_ascii_case("on")).collect();
             match (info.base, &words[..]) {
+                (Some(_), [word]) if word.eq_ignore_ascii_case("derived") => {
+                    if !DERIVABLE.contains(&info.item) {
+                        return Err(format!("{}: only {} can be derived", info.name, "content.dim and menu.dim"));
+                    }
+                    self.colors[at] = DERIVED;
+                }
                 (Some(_), [fg]) => self.colors[at] = color(fg)? as u8,
                 (None, [fg]) => self.colors[at] = (self.colors[at] & 0xF0) | color(fg)? as u8,
                 (None, [fg, bg]) => self.colors[at] = vga::attr(color(fg)?, color(bg)?),
@@ -198,7 +369,7 @@ impl Theme {
             let index = color(color_name)? as usize;
             let [word] = value else { return Err(format!("{name}: give one color value, e.g. #1e3a8a")) };
             self.palette[index] = if word.eq_ignore_ascii_case("default") {
-                DEFAULT_PALETTE[index]
+                CLASSIC_PALETTE[index]
             } else {
                 parse_rgb(word).ok_or_else(|| format!("{name}: not a color value: {word} (use #rrggbb)"))?
             };
@@ -226,7 +397,19 @@ impl Theme {
                     _ => return Err(String::from("cursor: say underline or block")),
                 }
             }
-            ("clock" | "clock.seconds" | "clock.date" | "cursor", _) => return Err(format!("{name}: give one value")),
+            ("accent", [word]) => {
+                self.accent = parse_rgb(word).ok_or_else(|| format!("accent: not a color value: {word} (use #rrggbb)"))?
+            }
+            ("wallpaper", [word]) => {
+                self.wallpaper = match word.to_ascii_lowercase().as_str() {
+                    "default" => Wallpaper::Default,
+                    "none" => Wallpaper::None,
+                    _ => return Err(String::from("wallpaper: say default or none")),
+                }
+            }
+            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper", _) => {
+                return Err(format!("{name}: give one value"))
+            }
             _ => return Err(format!("unknown setting: {name} (see 'theme')")),
         }
         Ok(())
@@ -237,6 +420,7 @@ impl Theme {
         if let Some(info) = Self::find(name) {
             let byte = self.colors[info.item as usize];
             return Some(match info.base {
+                Some(_) if byte == DERIVED => String::from("derived"),
                 Some(_) => String::from(Color::from_index(byte).name()),
                 None => format!("{} on {}", Color::from_index(byte).name(), Color::from_index(byte >> 4).name()),
             });
@@ -252,6 +436,11 @@ impl Theme {
             "clock.seconds" => on_off(self.clock_seconds),
             "clock.date" => on_off(self.clock_date),
             "cursor" => String::from(if self.cursor == CursorShape::Block { "block" } else { "underline" }),
+            "accent" => {
+                let [r, g, b] = self.accent;
+                format!("#{r:02x}{g:02x}{b:02x}")
+            }
+            "wallpaper" => String::from(if self.wallpaper == Wallpaper::None { "none" } else { "default" }),
             _ => return None,
         })
     }
@@ -307,101 +496,84 @@ pub fn parse_rgb(text: &str) -> Option<[u8; 3]> {
     Some([part(0)?, part(2)?, part(4)?])
 }
 
-/// Ready-made looks: their names, and the settings they change from the classic ones.
+/// The windowed desktop's icon colours (`gfx::ui::IconColor`) and the items that hold them.
+const ICON_ITEMS: [(IconColor, Item); gfx::ui::ICON_COLORS] = [
+    (IconColor::Terminal, Item::IconTerminal),
+    (IconColor::Files, Item::IconFiles),
+    (IconColor::Editor, Item::IconEditor),
+    (IconColor::Hex, Item::IconHex),
+    (IconColor::Paint, Item::IconPaint),
+    (IconColor::Image, Item::IconImage),
+    (IconColor::ThreeD, Item::Icon3d),
+    (IconColor::Model, Item::IconModel),
+    (IconColor::Tasks, Item::IconTasks),
+    (IconColor::Up, Item::IconUp),
+    (IconColor::Dir, Item::IconDir),
+    (IconColor::Text, Item::IconText),
+    (IconColor::Asm, Item::IconAsm),
+    (IconColor::Vex, Item::IconVex),
+    (IconColor::Script, Item::IconScript),
+    (IconColor::Sys, Item::IconSys),
+    (IconColor::Boot, Item::IconBoot),
+    (IconColor::Raw, Item::IconRaw),
+];
+
+/// Classic's palette (D-012), as `theme` stores it.
+pub const CLASSIC_PALETTE: [[u8; 3]; 16] = {
+    let p = gfx::ui::preset::CLASSIC_PALETTE;
+    let mut out = [[0u8; 3]; 16];
+    let mut i = 0;
+    while i < 16 {
+        out[i] = [(p[i] >> 16) as u8, (p[i] >> 8) as u8, p[i] as u8];
+        i += 1;
+    }
+    out
+};
+
+/// Ready-made looks: their names, and the settings of the shell, the editors and the text
+/// desktop that differ from classic's. Everything else (the chrome items, the icons, the
+/// palette and the accent) comes from the design's preset (`gfx::ui::preset`).
 pub const PRESETS: &[(&str, &[(&str, &str)])] = &[
     ("classic", &[]),
+    ("vga", &[]),
     (
         "dark",
         &[
             ("editor.status", "white on darkgray"),
-            ("desktop", "lightgray on black"),
             ("desktop.header", "white on darkgray"),
             ("desktop.hint", "cyan on black"),
             ("desktop.message", "yellow on black"),
-            ("desktop.selected", "black on lightcyan"),
-            ("desktop.frame", "lightcyan"),
-            ("icon.text", "lightgray"),
-            ("taskbar", "lightgray on darkgray"),
-            ("taskbar.active", "black on lightcyan"),
-            ("taskbar.clock", "white on darkgray"),
-            ("switcher", "lightgray on darkgray"),
-            ("switcher.selected", "black on lightcyan"),
-            ("palette.darkgray", "#3a3a3a"),
         ],
     ),
     (
         "light",
         &[
-            ("shell", "black on white"),
             ("editor", "black on white"),
             ("editor.status", "white on blue"),
             ("editor.dim", "lightgray"),
-            ("desktop", "black on white"),
             ("desktop.header", "white on blue"),
             ("desktop.hint", "blue on white"),
             ("desktop.message", "red on white"),
-            ("desktop.selected", "white on blue"),
-            ("desktop.frame", "blue"),
-            ("icon.terminal", "green"),
-            ("icon.files", "blue"),
-            ("icon.up", "darkgray"),
-            ("icon.dir", "brown"),
-            ("icon.text", "black"),
-            ("icon.asm", "cyan"),
-            ("icon.vex", "green"),
-            ("icon.script", "magenta"),
-            ("icon.sys", "red"),
-            ("icon.boot", "red"),
-            ("icon.raw", "brown"),
-            ("icon.image", "magenta"),
-            ("icon.paint", "green"),
-            ("taskbar", "black on lightgray"),
-            ("taskbar.active", "white on blue"),
-            ("taskbar.clock", "white on darkgray"),
-            ("palette.white", "#f4f4f0"),
         ],
     ),
     (
         "amber",
         &[
-            ("shell", "yellow on black"),
             ("editor", "yellow on black"),
             ("editor.status", "black on yellow"),
             ("editor.dim", "brown"),
-            ("desktop", "yellow on black"),
             ("desktop.header", "black on yellow"),
             ("desktop.hint", "brown on black"),
             ("desktop.message", "white on black"),
-            ("desktop.selected", "black on yellow"),
-            ("desktop.frame", "white"),
-            ("icon.terminal", "yellow"),
-            ("icon.files", "yellow"),
-            ("icon.up", "brown"),
-            ("icon.dir", "white"),
-            ("icon.text", "yellow"),
-            ("icon.asm", "yellow"),
-            ("icon.vex", "white"),
-            ("icon.script", "yellow"),
-            ("icon.sys", "white"),
-            ("icon.boot", "white"),
-            ("icon.raw", "brown"),
-            ("icon.image", "yellow"),
-            ("icon.paint", "yellow"),
-            ("taskbar", "black on brown"),
-            ("taskbar.active", "black on yellow"),
-            ("taskbar.clock", "black on yellow"),
-            ("switcher", "yellow on brown"),
-            ("switcher.selected", "black on yellow"),
-            ("palette.yellow", "#ffb000"),
-            ("palette.brown", "#8a5a00"),
-            ("palette.white", "#ffd890"),
         ],
     ),
 ];
 
 pub fn preset(name: &str) -> Option<Theme> {
     let (_, changes) = PRESETS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+    let look = Preset::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(name))?;
     let mut theme = Theme::CLASSIC;
+    theme.set_look(look);
     for (setting, value) in changes.iter() {
         let words: Vec<&str> = value.split_whitespace().collect();
         theme.set(setting, &words).expect("bad preset");

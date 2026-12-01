@@ -112,7 +112,7 @@ How paint works
 picture, or opens a BMP, and always saves 24-bit.
 * Text mode (and serial): the canvas is drawn as 'view' draws, with half
   blocks, no dithering. Each pixel shows as the nearest of the 16 theme
-  colors (exact with the classic palette); the file keeps the exact
+  colors (exact with the vga palette); the file keeps the exact
   colors. At zoom x1 one picture pixel is one half block (one column
   wide, half a row high); see "Zoom and pan" below for the other zooms.
   The default canvas fits whole on an 80x24 or 80x25 screen.

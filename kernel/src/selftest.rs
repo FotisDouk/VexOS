@@ -769,7 +769,7 @@ fn theme_settings() {
     use Color::*;
     let mut t = Theme::CLASSIC;
     assert_eq!(t.attr(Item::Shell), DEFAULT_ATTR);
-    assert_eq!(t.attr(Item::IconDir), attr(Yellow, Blue), "icons are on the desktop's background");
+    assert_eq!(t.attr(Item::IconDir), attr(Yellow, Cyan), "icons are on the desktop's background");
     t.set("desktop", &["black", "on", "white"]).unwrap();
     assert_eq!(t.attr(Item::IconDir), attr(Yellow, White));
     t.set("icon.dir", &["brown"]).unwrap();
@@ -778,7 +778,15 @@ fn theme_settings() {
     assert_eq!(t.attr(Item::DesktopHeader), attr(Red, Cyan), "one color keeps the background");
     t.set("palette.blue", &["#1e3a8a"]).unwrap();
     assert_eq!(t.palette[1], [0x1e, 0x3a, 0x8a]);
-    for (name, value) in [("clock", "12h"), ("clock.seconds", "on"), ("cursor", "block"), ("Taskbar", "white")] {
+    for (name, value) in [
+        ("clock", "12h"),
+        ("clock.seconds", "on"),
+        ("cursor", "block"),
+        ("Taskbar", "white"),
+        ("accent", "#c04000"),
+        ("wallpaper", "none"),
+        ("menu.dim", "darkgray"),
+    ] {
         t.set(name, &[value]).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     for (name, value) in [
@@ -789,6 +797,9 @@ fn theme_settings() {
         ("palette.mauve", &["#123456"]),
         ("clock", &["13h"]),
         ("cursor", &[]),
+        ("accent", &["blue"]),
+        ("wallpaper", &["/pictures/x.bmp"]),
+        ("window.border", &["derived"]),
     ] {
         assert!(t.set(name, value).is_err(), "{name} {value:?} accepted");
     }
@@ -799,12 +810,32 @@ fn theme_settings() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(partial.attr(Item::Shell), attr(White, Black));
     assert_eq!(partial.attr(Item::Desktop), Theme::CLASSIC.attr(Item::Desktop), "the rest stays classic");
+    assert_eq!(t.accent, [0xc0, 0x40, 0x00]);
+    assert_eq!(t.look().accent, 0xC04000, "the accent reaches the chrome");
+    assert_eq!(t.look().menu_dim, Some(t.look().menu_dim()), "a set menu.dim is used as it is");
     for (name, _) in PRESETS {
-        assert!(theme::preset(name).is_some(), "preset {name}");
+        let preset = theme::preset(name).unwrap_or_else(|| panic!("preset {name}"));
+        // Every item of every preset is set and survives theme.cfg; the chrome is the design's.
+        let (back, errors) = Theme::parse(&preset.to_config());
+        assert!(errors.is_empty() && back == preset, "{name}: theme.cfg round trip {errors:?}");
+        let design = gfx::ui::preset::Preset::ALL.into_iter().find(|p| p.name() == *name).expect("a design preset");
+        assert_eq!(preset.look(), design.look(), "{name}: the chrome is the design's");
+        assert!(preset.is_derived(Item::MenuDim) && preset.is_derived(Item::ContentDim), "{name}: dims derived");
     }
+    assert_eq!(theme::preset("classic"), Some(Theme::CLASSIC), "Theme::CLASSIC is the classic preset");
     assert!(theme::preset("dark") != Some(Theme::CLASSIC));
+    // vga is the looks before the new classic: the VGA palette, a blue desktop.
+    let vga = theme::preset("vga").unwrap();
+    assert_eq!(vga.palette[1], [0x00, 0x00, 0xAA]);
+    assert_eq!(vga.attr(Item::Desktop), attr(White, Blue));
+    assert_eq!(vga.attr(Item::TaskbarClock), attr(Black, Cyan));
+    assert_eq!(Theme::CLASSIC.palette[3], [0x0F, 0x74, 0x80], "classic's teal");
+    let mut p = Theme::CLASSIC;
+    p.set("palette.cyan", &["#000000"]).unwrap();
+    p.set("palette.cyan", &["default"]).unwrap();
+    assert_eq!(p.palette[3], Theme::CLASSIC.palette[3], "default is classic's value");
     // The picture and Paint icons: every preset sets them; Paint starts as Terminal's color.
-    for (name, image) in [("classic", "pink"), ("dark", "pink"), ("light", "magenta"), ("amber", "yellow")] {
+    for (name, image) in [("classic", "pink"), ("vga", "pink"), ("dark", "pink"), ("light", "magenta"), ("amber", "yellow")] {
         let preset = theme::preset(name).unwrap();
         assert_eq!(preset.value("icon.image").as_deref(), Some(image), "{name} icon.image");
         assert_eq!(preset.value("icon.paint"), preset.value("icon.terminal"), "{name} icon.paint");
