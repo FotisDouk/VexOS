@@ -401,9 +401,9 @@ fn draw_client(t: &mut Target, win: &Window, f: &Frame, focused: bool, cells: &m
     let c = f.client;
     let blank = blank();
     let (_, bg) = t.p.colors((blank >> 8) as u8);
-    // The room right of and below whole cells (maximised windows) is the client's background.
-    let top = if f.title.is_empty() { f.outer.y + f.border } else { f.title.y + f.title.h };
-    let room = Rect::new(f.outer.x + f.border, top, f.outer.w - 2 * f.border, f.outer.y + f.outer.h - f.border - top);
+    // The room right of and below whole cells (maximised and snapped windows) is the client's
+    // background.
+    let room = f.inner;
     t.fill(Rect::new(c.x + c.w, room.y, room.x + room.w - (c.x + c.w), room.h), bg);
     t.fill(Rect::new(room.x, c.y + c.h, c.x + c.w - room.x, room.y + room.h - (c.y + c.h)), bg);
     let vis = c.intersect(&t.clip);

@@ -27,6 +27,8 @@ pub struct Metrics {
     pub cell: (i32, i32),
     /// Window frame on every side (4 u).
     pub frame: i32,
+    /// The line on a snapped window's inner edge (1 u).
+    pub line: i32,
     /// Title bar height (24 u).
     pub title: i32,
     /// A title-bar button (28 x 24 u).
@@ -57,6 +59,7 @@ impl Metrics {
             screen: Rect::new(0, 0, width.max(1), height.max(1)),
             cell: (p(8).max(1), p(16).max(1)),
             frame: p(4),
+            line: p(1),
             title: p(24),
             button: (p(28), p(24)),
             icon: p(16),
@@ -103,9 +106,10 @@ impl Metrics {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Placement {
     Normal,
-    /// The whole work area (no frame; the title bar stays).
+    /// The whole work area (no frame; the title bar stays, the client right under it).
     Maximised,
-    /// The left or right half of the work area (as maximised).
+    /// The left or right half of the work area: as maximised, plus a 1 u line on the inner
+    /// edge, so two snapped windows never touch.
     Left,
     Right,
     /// The whole screen, taskbar included, with no title bar.
@@ -118,8 +122,14 @@ pub struct Frame {
     pub outer: Rect,
     /// The title bar (empty in full screen).
     pub title: Rect,
-    /// The client area: whole cells for text windows, at the top left of the room inside.
+    /// The room the client is cut from: inside the frame, below the title bar, inside a
+    /// snapped window's line. The compositor paints the part the client leaves.
+    pub inner: Rect,
+    /// The client area: whole cells for text windows, at the top left of `inner`.
     pub client: Rect,
+    /// A snapped window's 1 u line, full height on the edge that faces the rest of the
+    /// screen (empty for every other placement); `ui.rs` paints it.
+    pub line: Rect,
     /// The frame's width (0 when maximised, snapped or full screen).
     pub border: i32,
     /// A normal window: it has a shadow and can be resized by its edges.
@@ -178,14 +188,28 @@ pub fn frame(m: &Metrics, place: Placement, normal: Rect, cells: bool) -> Frame 
         Placement::FullScreen => (0, 0),
         _ => (0, m.title),
     };
-    let inner_w = (outer.w - 2 * border).max(0);
-    let title = if title_h > 0 { Rect::new(outer.x + border, outer.y + border, inner_w, title_h) } else { Rect::EMPTY };
-    let mut client = Rect::new(outer.x + border, outer.y + border + title_h, inner_w, (outer.h - 2 * border - title_h).max(0));
+    // Inside the frame; a snapped window gives up its inner edge to the line.
+    let mut side = Rect::new(outer.x + border, outer.y + border, (outer.w - 2 * border).max(0), (outer.h - 2 * border).max(0));
+    let lw = m.line.min(side.w);
+    let line = match place {
+        Placement::Left => Rect::new(side.x + side.w - lw, side.y, lw, side.h),
+        Placement::Right => Rect::new(side.x, side.y, lw, side.h),
+        _ => Rect::EMPTY,
+    };
+    if !line.is_empty() {
+        side.w -= lw;
+        if place == Placement::Right {
+            side.x += lw;
+        }
+    }
+    let title = if title_h > 0 { Rect::new(side.x, side.y, side.w, title_h) } else { Rect::EMPTY };
+    let inner = Rect::new(side.x, side.y + title_h, side.w, (side.h - title_h).max(0));
+    let mut client = inner;
     if cells {
         client.w -= client.w % m.cell.0;
         client.h -= client.h % m.cell.1;
     }
-    Frame { outer, title, client, border, normal: place == Placement::Normal }
+    Frame { outer, title, inner, client, line, border, normal: place == Placement::Normal }
 }
 
 /// Edges of a resize, as bits.

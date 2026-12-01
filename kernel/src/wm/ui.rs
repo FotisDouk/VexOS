@@ -184,6 +184,7 @@ impl Ui {
             t.outline(Rect::new(edge.x, edge.y, edge.w, 1), 1, t.p.palette[15]);
             t.outline(Rect::new(edge.x, edge.y, 1, edge.h), 1, t.p.palette[15]);
         }
+        t.fill(f.line, t.p.palette[0]);
         if f.title.is_empty() {
             return;
         }

@@ -34,16 +34,27 @@ pub fn geometry() {
     assert_eq!(f.grid(&m), (80, 25));
     assert_eq!(f.buttons(&m), [Rect::new(660, 54, 28, 24), Rect::new(688, 54, 28, 24), Rect::new(716, 54, 28, 24)]);
     assert_eq!(f.bounds(&m), Rect::new(100, 50, 652, 436), "the shadow");
-    // Maximised: the work area, no frame, the title bar kept; the cells cut, the rest is room.
+    assert_eq!((f.inner, f.line), (Rect::new(104, 78, 640, 400), Rect::EMPTY));
+    // Maximised: the work area, no frame, the title bar kept with the client right under it;
+    // the cells cut, the rest is room.
     let f = geom::frame(&m, Placement::Maximised, r, true);
     assert_eq!((f.outer, f.title, f.client, f.border), (m.work(), Rect::new(0, 0, 1024, 24), Rect::new(0, 24, 1024, 704), 0));
-    assert_eq!(f.grid(&m), (128, 44));
+    assert_eq!((f.inner, f.line, f.grid(&m)), (Rect::new(0, 24, 1024, 704), Rect::EMPTY, (128, 44)));
+    // Snapped: half the work area, a 1 u line on the inner edge that the title bar and the
+    // client stay clear of.
     let f = geom::frame(&m, Placement::Right, r, true);
-    assert_eq!(f.outer, Rect::new(512, 0, 512, 728));
+    assert_eq!((f.outer, f.line, f.title), (Rect::new(512, 0, 512, 728), Rect::new(512, 0, 1, 728), Rect::new(513, 0, 511, 24)));
+    assert_eq!((f.inner, f.client, f.grid(&m)), (Rect::new(513, 24, 511, 704), Rect::new(513, 24, 504, 704), (63, 44)));
+    assert_eq!(f.buttons(&m)[2], Rect::new(996, 0, 28, 24), "close flush right");
+    assert_eq!(geom::hit_frame(&m, &f, 512, 300), Some(Part::Border), "the line");
     let f = geom::frame(&m, Placement::Left, r, false);
-    assert_eq!((f.outer, f.client), (Rect::new(0, 0, 512, 728), Rect::new(0, 24, 512, 704)));
+    assert_eq!((f.outer, f.line, f.title), (Rect::new(0, 0, 512, 728), Rect::new(511, 0, 1, 728), Rect::new(0, 0, 511, 24)));
+    assert_eq!(f.client, Rect::new(0, 24, 511, 704), "a pixel client takes all of the room");
+    assert_eq!(f.buttons(&m)[2], Rect::new(483, 0, 28, 24), "close left of the line");
+    let f = geom::frame(&Metrics::new(2048, 1536, 200), Placement::Left, r, true);
+    assert_eq!((f.line, f.client), (Rect::new(1022, 0, 2, 1456), Rect::new(0, 48, 1008, 1408)), "200%: a 2 px line, 63 x 44 cells");
     let f = geom::frame(&m, Placement::FullScreen, r, true);
-    assert_eq!((f.outer, f.title.is_empty(), f.client), (m.screen, true, Rect::new(0, 0, 1024, 768)));
+    assert_eq!((f.outer, f.title.is_empty(), f.client, f.line), (m.screen, true, Rect::new(0, 0, 1024, 768), Rect::EMPTY));
 
     // Moving: 64 u of the title bar stays inside the work area, never above or below it.
     assert_eq!(geom::clamp_move(&m, Rect::new(-1000, -50, 648, 432)), Rect::new(64 + 4 - 648, 0, 648, 432));
