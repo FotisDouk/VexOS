@@ -1,6 +1,6 @@
 //! GFX: the drawing crate of the kernel-test OS, groundwork for the windowed desktop: 2D drawing and
-//! the fixed-point maths for 3D. It is `no_std` + `alloc` with no dependencies, so the kernel and
-//! the host tests run the same code and produce bit-identical pictures.
+//! a software 3D renderer. It is `no_std` + `alloc` with no dependencies, so the kernel and the
+//! host tests run the same code and produce bit-identical pictures.
 //!
 //! * [`rect`]: [`Rect`] and [`Damage`], the fixed list of at most 32 rectangles a compositor
 //!   collects (merged when close, one bounding box when there are too many).
@@ -11,6 +11,9 @@
 //!   8x16 today), stretched to any cell size with the same pixel mapping `kernel/src/display.rs`
 //!   uses.
 //! * [`fixed`]: 16.16 fixed point, the sine table (angles as fractions of a turn) and [`Vec3`].
+//! * [`g3d`]: the 3D renderer ([`g3d::Renderer`]): transforms, a look-at camera, one light, near
+//!   and guard-band clipping, a depth buffer, flat, smooth, wireframe and textured triangles, and
+//!   the built-in shapes ([`g3d::shapes`]).
 //!
 //! The rules, for every function:
 //! * **Integer only.** No `f32`/`f64` anywhere (the kernel target is soft-float).
@@ -29,6 +32,7 @@ extern crate alloc;
 
 pub mod canvas;
 pub mod fixed;
+pub mod g3d;
 pub mod rect;
 pub mod text;
 
