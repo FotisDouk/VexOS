@@ -215,7 +215,7 @@ fn window_parts_at_100_and_200() {
         assert_eq!(w.title.right(), w.minimise.x as i64 - 8 * k as i64);
         let m = window::parts(r(0, 0, 1024 * k, 728 * k), s, Frame::Maximised);
         assert_eq!(m.bar, r(0, 0, 1024 * k, 24 * k));
-        assert_eq!(m.client, r(0, 25 * k, 1024 * k, 703 * k));
+        assert_eq!(m.client, r(0, 24 * k, 1024 * k, 704 * k), "no line under a maximised title bar");
         let sl = window::parts(r(0, 0, 512 * k, 728 * k), s, Frame::SnappedLeft);
         assert_eq!(sl.client.right(), 511 * k as i64);
     }
@@ -234,7 +234,7 @@ fn window_pixels() {
     let f = UiFont::parse(UI_FONT_DATA).unwrap();
     let t = UiText::new(Some(&f), None, Scale::NORMAL);
     let mut buf = Buf::new(300, 120, 300);
-    let chrome = Chrome { title: b"notes.txt - Text Editor", icon: Icon::EDITOR, active: true, frame: Frame::Normal, buttons: [Button::Normal, Button::Hover, Button::Pressed], ring: false };
+    let chrome = Chrome { title: b"notes.txt - Text Editor", icon: Icon::EDITOR, active: true, frame: Frame::Normal, buttons: [Button::Normal, Button::Hover, Button::Pressed], ring: false, close_only: false };
     let w = window::draw(&mut buf.canvas(), &l, &t, Scale::NORMAL, r(0, 0, 300, 120), &chrome);
     let px = |x: usize, y: usize| buf.v[y * 300 + x];
     // outline, light edge, face, the bar
@@ -384,7 +384,7 @@ fn drawing_never_panics_or_spills() {
         let rect = r(rng.wild(200), rng.wild(200), rng.wild(300), rng.wild(300));
         let mut c = buf.canvas();
         let frame = [Frame::Normal, Frame::Maximised, Frame::SnappedLeft, Frame::SnappedRight][rng.next() as usize % 4];
-        let chrome = Chrome { title: b"A title \xB0 long", icon: Icon::TERMINAL, active: rng.next() % 2 == 0, frame, buttons: [Button::Hover; 3], ring: true };
+        let chrome = Chrome { title: b"A title \xB0 long", icon: Icon::TERMINAL, active: rng.next() % 2 == 0, frame, buttons: [Button::Hover; 3], ring: true, close_only: false };
         window::draw(&mut c, &l, &t, s, rect, &chrome);
         crate::ui::shadow(&mut c, &l, s, rect);
         let n = rng.range(0, 40) as usize;
@@ -396,4 +396,75 @@ fn drawing_never_panics_or_spills() {
         wallpaper::draw(&mut c, &l, s, r(rng.wild(100), rng.wild(100), rng.range(0, 400), rng.range(0, 400)));
     }
     assert!(buf.padding_intact());
+}
+
+#[test]
+fn popup_menu_measures_and_keys() {
+    use crate::ui::menu::{self, Entry};
+    let data = UI_FONT_DATA;
+    let font = UiFont::parse(data).unwrap();
+    let t = UiText::new(Some(&font), None, Scale::NORMAL);
+    let rows = [
+        Entry::Item { label: b"Restore", key: b'r', hint: b"Alt+X", disabled: true },
+        Entry::Item { label: b"Move", key: b'm', hint: b"", disabled: false },
+        Entry::Separator,
+        Entry::Item { label: b"Close", key: b'c', hint: b"Alt+Q", disabled: false },
+    ];
+    let (w, h) = menu::size(&t, Scale::NORMAL, &rows);
+    assert_eq!((w, h), (200, 8 + 24 * 3 + 8), "at least 200 u; 24 u rows, 8 u separators");
+    let fallback = UiText::fallback(None, Scale::NORMAL);
+    assert_eq!(menu::size(&fallback, Scale::NORMAL, &rows).0, 240, "240 u in the 8x16 font");
+    assert_eq!(menu::size(&t, Scale::new(200), &rows), (400, 2 * h));
+    assert_eq!(menu::step(&rows, Some(1), true), Some(3), "down skips the separator");
+    assert_eq!(menu::step(&rows, Some(3), true), Some(1), "and the disabled row, wrapping");
+    assert_eq!(menu::by_key(&rows, b'C'), Some(3));
+    assert_eq!(menu::by_key(&rows, b'r'), None, "a disabled row has no key");
+    let m = menu::place(r(0, 0, 1024, 768), 1000, 700, w, h);
+    assert!(m.right() <= 1024 && m.bottom() <= 768 && m.x == 800, "flipped to stay on the screen: {m:?}");
+    assert_eq!(menu::row_at(r(10, 10, w, h), Scale::NORMAL, &rows, 20, 10 + 4 + 24 + 5), Some(1));
+    let mut buf = Buf::new(260, 120, 260);
+    menu::draw(&mut buf.canvas(), &Preset::Classic.look(), &t, Scale::NORMAL, r(0, 0, w, h), &rows, Some(1));
+    assert!(buf.padding_intact());
+}
+
+#[test]
+fn alt_tab_cards() {
+    use crate::ui::switcher::Layout;
+    let work = r(0, 0, 1024, 728);
+    let l = Layout::new(work, Scale::NORMAL, 3, 1);
+    assert!(l.big);
+    assert_eq!((l.panel.w, l.card(0).unwrap().w, l.card(0).unwrap().h), (32 + 3 * 128 + 2 * 8, 128, 96));
+    assert_eq!(l.panel.x, (1024 - l.panel.w) / 2, "centred");
+    assert_eq!(l.panel.y + l.panel.h / 2, 728 * 40 / 100, "its middle at 40% of the work area");
+    assert_eq!(l.card_at(l.card(2).unwrap().x + 1, l.card(2).unwrap().y + 1), Some(2));
+    // 7 per row at 1024: past 3 rows (22 windows) the cards get small and the panel scrolls
+    let many = Layout::new(work, Scale::NORMAL, 60, 59);
+    assert!(!many.big && many.rows == 3);
+    assert!(many.card(59).is_some() && many.card(0).is_none(), "the chosen card is in view");
+}
+
+#[test]
+fn question_dialog_and_desktop_icons() {
+    use crate::ui::{deskicon, dialog};
+    let font = UiFont::parse(UI_FONT_DATA).unwrap();
+    let t = UiText::new(Some(&font), None, Scale::NORMAL);
+    let d = dialog::Layout::new(r(0, 0, 1024, 728), Scale::NORMAL, &t);
+    assert_eq!((d.outer.w, d.outer.h, d.yes.h, d.no.w), (360, 144, 28, 80));
+    assert_eq!(d.no.right(), d.client.right() - 16, "No 16 u from the right");
+    assert_eq!(d.yes.right(), d.no.x as i64 - 8, "Yes 8 u before it");
+    assert_eq!(d.no.y, d.client.y + 68);
+    let lines = dialog::wrap(&t, b"Close 24 windows and leave? (y/n)", 272);
+    assert_eq!(lines[0], (0, 33), "fits on one line");
+    let lines = dialog::wrap(&t, b"one two three four five six seven eight nine ten eleven twelve", 120);
+    assert!(lines[1].1 > lines[1].0 && lines[0].1 <= lines[1].0, "{lines:?}");
+
+    assert_eq!(deskicon::grid(r(0, 0, 1024, 728), Scale::NORMAL), (10, 7));
+    assert_eq!(deskicon::grid(r(0, 0, 800, 560), Scale::NORMAL), (8, 5));
+    assert_eq!(deskicon::grid(r(0, 0, 800, 520), Scale::new(200)), (4, 2), "400x300 u");
+    assert_eq!(deskicon::cell(r(0, 0, 1024, 728), Scale::NORMAL, 1, 2), r(112, 208, 96, 96));
+    assert_eq!(deskicon::cell_at(r(0, 0, 1024, 728), Scale::NORMAL, 112, 207), Some((1, 1)));
+    assert_eq!(deskicon::cell_at(r(0, 0, 1024, 728), Scale::NORMAL, 10, 10), None);
+    let (a, b) = deskicon::split_label(&t, Scale::NORMAL, b"a-rather-long-file-name.txt");
+    assert!(a > 0 && a == b && t.width(Weight::Regular, &b"a-rather-long-file-name.txt"[..a]) <= 88);
+    assert_eq!(deskicon::split_label(&t, Scale::NORMAL, b"notes.txt"), (9, 9));
 }

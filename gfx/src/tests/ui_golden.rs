@@ -45,12 +45,12 @@ fn scene(preset: Preset, s: Scale, w: usize, h: usize, bios: Font) -> Bitmap {
     for (outer, chrome, lines) in [
         (
             back,
-            Chrome { title: b"Terminal - /home/a-very-long-folder-name/and-more", icon: Icon::TERMINAL, active: false, frame: Frame::Normal, buttons: [Button::Normal; 3], ring: false },
+            Chrome { title: b"Terminal - /home/a-very-long-folder-name/and-more", icon: Icon::TERMINAL, active: false, frame: Frame::Normal, buttons: [Button::Normal; 3], ring: false, close_only: false },
             &[&b"/desktop> ls"[..], b"notes.txt  colors.bmp  hello.vex", b"/desktop> "][..],
         ),
         (
             front,
-            Chrome { title: b"notes.txt * - Text Editor", icon: Icon::EDITOR, active: true, frame: Frame::Normal, buttons: [Button::Normal, Button::Normal, Button::Hover], ring: false },
+            Chrome { title: b"notes.txt * - Text Editor", icon: Icon::EDITOR, active: true, frame: Frame::Normal, buttons: [Button::Normal, Button::Normal, Button::Hover], ring: false, close_only: false },
             &[&b"Client areas keep the 8x16 cell grid:"[..], b"terminals, editors, view, Files list."][..],
         ),
     ] {

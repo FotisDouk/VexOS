@@ -11,8 +11,12 @@
 //!   shades (edges, hover, pressed, dimmed text) computed as the design's section 1.1 says.
 
 pub mod art;
+pub mod deskicon;
+pub mod dialog;
+pub mod menu;
 pub mod preset;
 pub mod startmenu;
+pub mod switcher;
 pub mod taskbar;
 pub mod text;
 pub mod wallpaper;

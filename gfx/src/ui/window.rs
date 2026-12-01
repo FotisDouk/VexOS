@@ -2,7 +2,7 @@
 //! `_` `[]` `X` buttons, the maximised and snapped forms, and the parts' rectangles for hit tests.
 
 use super::art::{self, Icon};
-use super::{at, bevel, edges, focus_ring, Edge, Look, Scale, UiText, Weight};
+use super::{bevel, edges, focus_ring, Edge, Look, Scale, UiText, Weight};
 use crate::canvas::Canvas;
 use crate::rect::Rect;
 
@@ -11,7 +11,7 @@ use crate::rect::Rect;
 pub enum Frame {
     /// Frame on every side.
     Normal,
-    /// Fills the work area: no frame, the title bar with a 1 u line under it.
+    /// Fills the work area: no frame, the title bar with the client right under it.
     Maximised,
     /// The left or right half: as maximised, plus a 1 u line on the inner edge.
     SnappedLeft,
@@ -47,9 +47,9 @@ pub fn parts(outer: Rect, s: Scale, frame: Frame) -> Parts {
     let p = |u: i32| s.px(u) as i64;
     let (bar, client) = match frame {
         Frame::Normal => (edges(x0 + p(4), y0 + p(4), x1 - p(4), y0 + p(28)), edges(x0 + p(4), y0 + p(28), x1 - p(4), y1 - p(4))),
-        Frame::Maximised => (edges(x0, y0, x1, y0 + p(24)), edges(x0, y0 + p(25), x1, y1)),
-        Frame::SnappedLeft => (edges(x0, y0, x1 - p(1), y0 + p(24)), edges(x0, y0 + p(25), x1 - p(1), y1)),
-        Frame::SnappedRight => (edges(x0 + p(1), y0, x1, y0 + p(24)), edges(x0 + p(1), y0 + p(25), x1, y1)),
+        Frame::Maximised => (edges(x0, y0, x1, y0 + p(24)), edges(x0, y0 + p(24), x1, y1)),
+        Frame::SnappedLeft => (edges(x0, y0, x1 - p(1), y0 + p(24)), edges(x0, y0 + p(24), x1 - p(1), y1)),
+        Frame::SnappedRight => (edges(x0 + p(1), y0, x1, y0 + p(24)), edges(x0 + p(1), y0 + p(24), x1, y1)),
     };
     let (bx0, by0, bx1, by1) = (bar.x as i64, bar.y as i64, bar.right(), bar.bottom());
     let close = edges((bx1 - p(28)).max(bx0), by0, bx1, by1);
@@ -71,6 +71,8 @@ pub struct Chrome<'t> {
     pub buttons: [Button; 3],
     /// Move or size by keys: the focus ring at the frame's outer edge.
     pub ring: bool,
+    /// Only the close button (dialogs, the Run box).
+    pub close_only: bool,
 }
 
 /// Draws the chrome of a window (not its client area and not its shadow) and returns its parts.
@@ -85,8 +87,6 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, outer: Rect, w
         }
         Frame::Maximised | Frame::SnappedLeft | Frame::SnappedRight => {
             c.fill_rect(outer, look.window.bg);
-            let b = parts.bar;
-            c.fill_rect(Rect::new(outer.x, at(b.y, b.h), outer.w, one), look.window_border);
             match w.frame {
                 Frame::SnappedLeft => c.fill_rect(edges(outer.right() - one as i64, outer.y as i64, outer.right(), outer.bottom()), look.window_border),
                 Frame::SnappedRight => c.fill_rect(Rect::new(outer.x, outer.y, one, outer.h), look.window_border),
@@ -97,11 +97,13 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, outer: Rect, w
     let bar = if w.active { look.window_active } else { look.window_inactive };
     c.fill_rect(parts.bar, bar.bg);
     w.icon.draw(c, look, s, parts.icon.x, parts.icon.y, 1, false);
-    text.draw_fit(c, Weight::Bold, parts.title.x, parts.title.y, parts.title.w, w.title, bar.fg);
+    let title_end = if w.close_only { (parts.close.x as i64 - s.px(8) as i64).max(parts.title.x as i64) } else { parts.title.right() };
+    let room = (title_end - parts.title.x as i64) as i32;
+    text.draw_fit(c, Weight::Bold, parts.title.x, parts.title.y, room, w.title, bar.fg);
     let restore = w.frame != Frame::Normal;
     let glyphs: [&[&str]; 3] = [&art::MINIMISE, if restore { &art::RESTORE } else { &art::MAXIMISE }, &art::CLOSE];
     let rects = [parts.minimise, parts.maximise, parts.close];
-    for i in 0..3 {
+    for i in if w.close_only { 2..3 } else { 0..3 } {
         let (face, fg) = match (i, w.buttons[i]) {
             (_, Button::Normal) => (None, bar.fg),
             (2, Button::Hover) => (Some(look.button_close.bg), look.button_close.fg),
@@ -120,3 +122,14 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, outer: Rect, w
     }
     parts
 }
+
+/// Where a dragged window will snap: a 4 u frame in the active title bar colour between two 1 u
+/// outline lines, just inside `rect`, with nothing filled inside.
+pub fn snap_preview(c: &mut Canvas, look: &Look, s: Scale, rect: Rect) {
+    let one = s.px(1);
+    c.rect_outline(rect, one, look.window_border);
+    let mid = super::inset(rect, one);
+    c.rect_outline(mid, s.px(4), look.window_active.bg);
+    c.rect_outline(super::inset(mid, s.px(4)), one, look.window_border);
+}
+

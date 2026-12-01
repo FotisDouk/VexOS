@@ -71,6 +71,16 @@ impl<'a> UiText<'a> {
         self.line
     }
 
+    /// The baseline of a line box whose top is `top` (regular face): the caps are centred in the
+    /// box; in the 8x16 fallback it is 13/16 of the box down.
+    pub fn baseline(&self, top: i32) -> i32 {
+        let off = match self.regular {
+            Some(s) => (self.line as i64 + s.cap_height() as i64 + 1) / 2,
+            None => self.line as i64 * 13 / 16,
+        };
+        (top as i64 + off).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+
     /// The strike used for a weight, and whether it must be made bold by a second strike.
     fn strike(&self, weight: Weight) -> Option<(Strike<'a>, bool)> {
         let regular = self.regular?;
