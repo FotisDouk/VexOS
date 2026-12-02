@@ -66,13 +66,36 @@ fn derived_shades_match_the_design() {
     assert_eq!(wallpaper::background(&Preset::Dark.look()), 0x14161A);
 }
 
+/// Vex (D-021): vexar.gr's near-black and greys, its purple on the title bars and selections, its
+/// link purple as the accent (design 1.1 and 1.2).
+#[test]
+fn vex_is_vexars_black_and_purple() {
+    let l = Preset::Vex.look();
+    assert_eq!(Preset::DEFAULT, Preset::Vex);
+    assert_eq!((l.black, l.white, l.accent), (0x0C0C0E, 0xFFFFFF, 0xB794FF));
+    assert_eq!(wallpaper::background(&l), 0x0C0C0E, "the background is the site's --bg");
+    for pair in [l.window_active, l.menu_selected, l.content_selected, l.switcher_selected, l.taskbar_active, l.desktop_selected] {
+        assert_eq!(pair, crate::ui::Pair::new(0xFFFFFF, 0x8B47F5), "white on the site's --primary");
+    }
+    for pair in [l.window, l.window_inactive, l.menu, l.taskbar, l.switcher] {
+        assert_eq!(pair, crate::ui::Pair::new(0xDEDEE3, 0x222226), "--text on --surface-2");
+    }
+    assert_eq!((l.shell, l.content), (crate::ui::Pair::new(0xDEDEE3, 0x0C0C0E), crate::ui::Pair::new(0xDEDEE3, 0x0C0C0E)));
+    let f = l.window.bg;
+    assert_eq!([l.hi(f), l.lo(f), l.hover(f), l.pressed(f)], [0x747477, 0x1A1A1D, 0x36363A, 0x202023]);
+    assert_eq!([l.lighten(l.window_active.bg, 40), l.darken(l.window_active.bg, 40)], [0x9D63F6, 0x783ED1]);
+    assert_eq!([l.menu_dim(), l.content_dim()], [0x949498, 0x8B8B8F]);
+    // the accent shows on the taskbar and the black background
+    assert!(contrast(l.accent, l.taskbar.bg) >= 450 && contrast(l.accent, l.black) >= 450);
+}
+
 /// Icon labels and the chosen icon's frame on the black background (design 1.2): at least
 /// 4.5:1 in every preset; light's black labels and blue frame become its white.
 #[test]
 fn icon_labels_on_black() {
     use crate::ui::deskicon;
     let ratio = |a: u32, b: u32| (contrast(a, b) + 5) / 10;
-    for (p, want) in Preset::ALL.into_iter().zip([210, 181, 191, 115, 210]) {
+    for (p, want) in Preset::ALL.into_iter().zip([210, 181, 191, 115, 210, 195]) {
         let l = p.look();
         let label = deskicon::label_color(&l);
         assert!(contrast(label, l.black) >= 450 && contrast(deskicon::frame_color(&l), l.black) >= 450, "{}", p.name());
@@ -144,21 +167,21 @@ fn wallpaper_modes() {
 fn contrast_matches_the_design() {
     use Preset::*;
     let ratio = |a: u32, b: u32| (contrast(a, b) + 5) / 10;
-    let table: [(&str, [u32; 5]); 11] = [
-        ("desktop", [55, 181, 117, 115, 133]),
-        ("desktop.selected", [96, 102, 87, 115, 133]),
-        ("taskbar", [115, 66, 117, 115, 90]),
-        ("taskbar.active", [96, 102, 87, 115, 133]),
-        ("taskbar.clock", [115, 119, 190, 115, 73]),
-        ("switcher", [115, 66, 117, 115, 90]),
-        ("window", [115, 66, 190, 115, 90]),
-        ("window.inactive", [64, 100, 117, 47, 75]),
-        ("content", [210, 100, 190, 115, 210]),
-        ("menu", [115, 66, 190, 115, 90]),
-        ("button.close", [65, 65, 59, 155, 78]),
+    let table: [(&str, [u32; 6]); 11] = [
+        ("desktop", [55, 181, 117, 115, 133, 195]),
+        ("desktop.selected", [96, 102, 87, 115, 133, 49]),
+        ("taskbar", [115, 66, 117, 115, 90, 118]),
+        ("taskbar.active", [96, 102, 87, 115, 133, 49]),
+        ("taskbar.clock", [115, 119, 190, 115, 73, 159]),
+        ("switcher", [115, 66, 117, 115, 90, 118]),
+        ("window", [115, 66, 190, 115, 90, 118]),
+        ("window.inactive", [64, 100, 117, 47, 75, 118]),
+        ("content", [210, 100, 190, 115, 210, 146]),
+        ("menu", [115, 66, 190, 115, 90, 118]),
+        ("button.close", [65, 65, 59, 155, 78, 65]),
     ];
     for (name, want) in table {
-        for (k, p) in [Classic, Dark, Light, Amber, Vga].into_iter().enumerate() {
+        for (k, p) in [Classic, Dark, Light, Amber, Vga, Vex].into_iter().enumerate() {
             let l = p.look();
             let pair = match name {
                 "desktop" => l.desktop,
@@ -456,7 +479,7 @@ fn drawing_never_panics_or_spills() {
     for _ in 0..3000 {
         let s = Scale::new(rng.range(100, 800) as u32);
         let t = if rng.next() % 4 == 0 { UiText::fallback(bios, s) } else { UiText::new(Some(&f), bios, s) };
-        let l = Preset::ALL[rng.next() as usize % 5].look();
+        let l = Preset::ALL[rng.next() as usize % Preset::ALL.len()].look();
         let rect = r(rng.wild(200), rng.wild(200), rng.wild(300), rng.wild(300));
         let mut c = buf.canvas();
         let frame = [Frame::Normal, Frame::Maximised, Frame::SnappedLeft, Frame::SnappedRight][rng.next() as usize % 4];

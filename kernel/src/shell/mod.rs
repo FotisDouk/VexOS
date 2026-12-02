@@ -469,7 +469,7 @@ const COMMANDS: &[Command] = &[
     ]),
     cmd(V, "theme", &[], "[setting [value...] | preset <name>]", "show or change the colors and looks", cmd_theme)
         .opts(&[
-            opt!('r', "reset", "back to the classic looks"),
+            opt!('r', "reset", "back to the default looks (vex)"),
             opt!('n', "no-save", "change the looks now only, without saving them"),
             PAGE,
         ]),

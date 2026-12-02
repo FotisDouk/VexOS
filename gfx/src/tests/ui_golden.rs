@@ -98,5 +98,5 @@ fn golden_desktops() {
     assert_eq!((got, at_150), (GOLDEN.to_vec(), GOLDEN_150), "a chrome pixel moved; look at GFX_SHOTS before updating");
 }
 
-const GOLDEN: [u32; 5] = [0x5C320AD7, 0x803B158C, 0x7D5FAAA8, 0x2D62A169, 0x887B0B03];
+const GOLDEN: [u32; 6] = [0x5C320AD7, 0x803B158C, 0x7D5FAAA8, 0x2D62A169, 0x887B0B03, 0x86BA2CE3];
 const GOLDEN_150: u32 = 0x5554A117;

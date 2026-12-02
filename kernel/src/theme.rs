@@ -3,7 +3,7 @@
 //!
 //! Saved in `/system/theme.cfg` by the `theme` command and read at boot. The file is text, one
 //! setting per line, so it can also be changed in the editor. Settings it does not mention keep
-//! their classic values.
+//! their default values (the `vex` preset, D-021).
 //!
 //! The presets' chrome colours (the windowed desktop's items, the palette, the accent) come from
 //! `gfx::ui::preset`, the design's table, so the host renders and the kernel draw alike;
@@ -207,9 +207,73 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// The default looks (D-012, D-019): a black windowed desktop, light grey chrome, navy title
+    /// The looks a new system starts with, and a `theme.cfg` fills in (D-021): `vex`.
+    pub const DEFAULT: Theme = Theme::VEX;
+
+    /// Vexar's black and purple (D-021): near-black and dark grey chrome in vexar.gr's greys,
+    /// the site's purple for title bars and selections, its light purple as the accent; light
+    /// gray on black in terminals, a black text desktop. The same as `preset("vex")` (a self-test
+    /// checks).
+    pub const VEX: Theme = Theme {
+        colors: [
+            vga::attr(LightGray, Black),
+            vga::attr(LightGray, Black),
+            vga::attr(LightGray, DarkGray),
+            Magenta as u8,
+            vga::attr(White, Black),
+            vga::attr(White, Magenta),
+            vga::attr(LightGray, DarkGray),
+            vga::attr(Yellow, Black),
+            vga::attr(White, Magenta),
+            Pink as u8,
+            LightGreen as u8,
+            LightCyan as u8,
+            LightGray as u8,
+            Yellow as u8,
+            LightGray as u8,
+            LightCyan as u8,
+            Pink as u8,
+            Pink as u8,
+            LightRed as u8,
+            LightRed as u8,
+            Brown as u8,
+            Pink as u8,
+            LightGreen as u8,
+            vga::attr(LightGray, DarkGray),
+            vga::attr(White, Magenta),
+            vga::attr(White, DarkGray),
+            vga::attr(LightGray, DarkGray),
+            vga::attr(White, Magenta),
+            vga::attr(LightGray, DarkGray),
+            vga::attr(White, Magenta),
+            vga::attr(LightGray, DarkGray),
+            Black as u8,
+            vga::attr(LightGray, Black),
+            vga::attr(White, Magenta),
+            DERIVED,
+            vga::attr(LightGray, DarkGray),
+            vga::attr(White, Magenta),
+            DERIVED,
+            vga::attr(White, Red),
+            LightBlue as u8,
+            LightRed as u8,
+            LightCyan as u8,
+            LightGreen as u8,
+            LightBlue as u8,
+        ],
+        palette: rgb_palette(gfx::ui::preset::VEX_PALETTE),
+        clock_12h: false,
+        clock_seconds: false,
+        clock_date: true,
+        cursor: CursorShape::Underline,
+        accent: [0xB7, 0x94, 0xFF],
+        wallpaper: Wallpaper::None,
+        wallpaper_mode: WallpaperMode::Fill,
+    };
+
+    /// The classic looks (D-012, D-019): a black windowed desktop, light grey chrome, navy title
     /// bars, light gray text on black in terminals, a teal text desktop. The same as
-    /// `preset("classic")` (a self-test checks).
+    /// `preset("classic")` (a self-test checks), and the base the other presets change.
     pub const CLASSIC: Theme = Theme {
         colors: [
             vga::attr(LightGray, Black),
@@ -397,7 +461,7 @@ impl Theme {
             let index = color(color_name)? as usize;
             let [word] = value else { return Err(format!("{name}: give one color value, e.g. #1e3a8a")) };
             self.palette[index] = if word.eq_ignore_ascii_case("default") {
-                CLASSIC_PALETTE[index]
+                Theme::DEFAULT.palette[index]
             } else {
                 parse_rgb(word).ok_or_else(|| format!("{name}: not a color value: {word} (use #rrggbb)"))?
             };
@@ -509,7 +573,7 @@ impl Theme {
 
     /// Reads a theme file. Lines it cannot use are skipped and reported.
     pub fn parse(text: &str) -> (Theme, Vec<String>) {
-        let mut theme = Theme::CLASSIC;
+        let mut theme = Theme::DEFAULT;
         let mut errors = Vec::new();
         for (number, line) in text.lines().enumerate() {
             let words: Vec<&str> = line.split_whitespace().collect();
@@ -557,9 +621,8 @@ const ICON_ITEMS: [(IconColor, Item); gfx::ui::ICON_COLORS] = [
     (IconColor::Raw, Item::IconRaw),
 ];
 
-/// Classic's palette (D-012), as `theme` stores it.
-pub const CLASSIC_PALETTE: [[u8; 3]; 16] = {
-    let p = gfx::ui::preset::CLASSIC_PALETTE;
+/// A `gfx` palette (`0xRRGGBB` per colour) as `theme` stores it.
+const fn rgb_palette(p: [u32; 16]) -> [[u8; 3]; 16] {
     let mut out = [[0u8; 3]; 16];
     let mut i = 0;
     while i < 16 {
@@ -567,12 +630,26 @@ pub const CLASSIC_PALETTE: [[u8; 3]; 16] = {
         i += 1;
     }
     out
-};
+}
+
+/// Classic's palette (D-012), as `theme` stores it.
+const CLASSIC_PALETTE: [[u8; 3]; 16] = rgb_palette(gfx::ui::preset::CLASSIC_PALETTE);
 
 /// Ready-made looks: their names, and the settings of the shell, the editors and the text
 /// desktop that differ from classic's. Everything else (the chrome items, the icons, the
-/// palette and the accent) comes from the design's preset (`gfx::ui::preset`).
+/// palette and the accent) comes from the design's preset (`gfx::ui::preset`). The default,
+/// `vex`, comes first.
 pub const PRESETS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "vex",
+        &[
+            ("editor.status", "lightgray on darkgray"),
+            ("editor.dim", "magenta"),
+            ("desktop.header", "white on magenta"),
+            ("desktop.hint", "lightgray on darkgray"),
+            ("desktop.message", "yellow on black"),
+        ],
+    ),
     ("classic", &[]),
     ("vga", &[]),
     (
@@ -620,7 +697,7 @@ pub fn preset(name: &str) -> Option<Theme> {
     Some(theme)
 }
 
-static THEME: SpinLock<Theme> = SpinLock::new(Theme::CLASSIC);
+static THEME: SpinLock<Theme> = SpinLock::new(Theme::DEFAULT);
 
 pub fn current() -> Theme {
     *THEME.lock()

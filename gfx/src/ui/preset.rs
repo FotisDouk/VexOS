@@ -1,5 +1,5 @@
-//! The five looks of the design (`desktop-remake-layouts.md` 1.2 and 1.3): classic, dark, light,
-//! amber and vga, as palettes plus the colour of every chrome item by palette index, resolved to a
+//! The six looks of the design (`desktop-remake-layouts.md` 1.2 and 1.3): vex (the default),
+//! classic, dark, light, amber and vga, as palettes plus the colour of every chrome item by palette index, resolved to a
 //! [`Look`]. The kernel's theme holds the same items (settable by `theme`); [`Look::from_indices`]
 //! is how it resolves them, so the host tests and the kernel draw with the same colours.
 
@@ -34,10 +34,15 @@ pub enum Preset {
     Light,
     Amber,
     Vga,
+    /// Vexar's black and purple (D-021), the default.
+    Vex,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 5] = [Preset::Classic, Preset::Dark, Preset::Light, Preset::Amber, Preset::Vga];
+    pub const ALL: [Preset; 6] = [Preset::Classic, Preset::Dark, Preset::Light, Preset::Amber, Preset::Vga, Preset::Vex];
+
+    /// The looks a new system starts with (D-021).
+    pub const DEFAULT: Preset = Preset::Vex;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -46,6 +51,7 @@ impl Preset {
             Preset::Light => "light",
             Preset::Amber => "amber",
             Preset::Vga => "vga",
+            Preset::Vex => "vex",
         }
     }
 
@@ -68,6 +74,7 @@ impl Preset {
                 p[WHITE as usize] = 0xFFD890;
             }
             Preset::Vga => p = VGA_PALETTE,
+            Preset::Vex => p = VEX_PALETTE,
         }
         p
     }
@@ -79,37 +86,40 @@ impl Preset {
             Preset::Light => 0x2F6FDB,
             Preset::Amber => 0xFFD890,
             Preset::Vga => 0x5555FF,
+            // vexar.gr's link purple: lighter than the brand purple of the selections, so a focus
+            // ring shows on them
+            Preset::Vex => 0xB794FF,
         }
     }
 
     /// Every item by palette index.
     pub fn items(self) -> Items {
         let i = self as usize;
-        let pick = |col: [(u8, u8); 5]| col[i];
-        let fg = |col: [u8; 5]| col[i];
+        let pick = |col: [(u8, u8); 6]| col[i];
+        let fg = |col: [u8; 6]| col[i];
         let p = |f: u8, b: u8| (f, b);
-        let sel = [p(WHITE, BLUE), p(BLACK, LIGHTCYAN), p(WHITE, BLUE), p(BLACK, YELLOW), p(WHITE, BLUE)];
-        let face = [p(BLACK, LIGHTGRAY), p(LIGHTGRAY, DARKGRAY), p(BLACK, LIGHTGRAY), p(YELLOW, BLACK), p(BLACK, LIGHTGRAY)];
-        let sheet = [p(BLACK, LIGHTGRAY), p(LIGHTGRAY, DARKGRAY), p(BLACK, WHITE), p(YELLOW, BLACK), p(BLACK, LIGHTGRAY)];
+        let sel = [p(WHITE, BLUE), p(BLACK, LIGHTCYAN), p(WHITE, BLUE), p(BLACK, YELLOW), p(WHITE, BLUE), p(WHITE, MAGENTA)];
+        let face = [p(BLACK, LIGHTGRAY), p(LIGHTGRAY, DARKGRAY), p(BLACK, LIGHTGRAY), p(YELLOW, BLACK), p(BLACK, LIGHTGRAY), p(LIGHTGRAY, DARKGRAY)];
+        let sheet = [p(BLACK, LIGHTGRAY), p(LIGHTGRAY, DARKGRAY), p(BLACK, WHITE), p(YELLOW, BLACK), p(BLACK, LIGHTGRAY), p(LIGHTGRAY, DARKGRAY)];
         Items {
-            shell: pick([p(LIGHTGRAY, BLACK), p(LIGHTGRAY, BLACK), p(BLACK, WHITE), p(YELLOW, BLACK), p(LIGHTGRAY, BLACK)]),
-            desktop: pick([p(WHITE, CYAN), p(WHITE, BLACK), p(BLACK, LIGHTGRAY), p(YELLOW, BLACK), p(WHITE, BLUE)]),
-            desktop_selected: pick([p(WHITE, BLUE), p(BLACK, LIGHTCYAN), p(WHITE, BLUE), p(BLACK, YELLOW), p(BLUE, WHITE)]),
-            desktop_frame: fg([LIGHTCYAN, LIGHTCYAN, BLUE, WHITE, YELLOW]),
+            shell: pick([p(LIGHTGRAY, BLACK), p(LIGHTGRAY, BLACK), p(BLACK, WHITE), p(YELLOW, BLACK), p(LIGHTGRAY, BLACK), p(LIGHTGRAY, BLACK)]),
+            desktop: pick([p(WHITE, CYAN), p(WHITE, BLACK), p(BLACK, LIGHTGRAY), p(YELLOW, BLACK), p(WHITE, BLUE), p(WHITE, BLACK)]),
+            desktop_selected: pick([p(WHITE, BLUE), p(BLACK, LIGHTCYAN), p(WHITE, BLUE), p(BLACK, YELLOW), p(BLUE, WHITE), p(WHITE, MAGENTA)]),
+            desktop_frame: fg([LIGHTCYAN, LIGHTCYAN, BLUE, WHITE, YELLOW, PINK]),
             taskbar: pick(face),
             taskbar_active: pick(sel),
-            taskbar_clock: pick([p(BLACK, LIGHTGRAY), p(WHITE, DARKGRAY), p(BLACK, WHITE), p(BLACK, YELLOW), p(BLACK, CYAN)]),
+            taskbar_clock: pick([p(BLACK, LIGHTGRAY), p(WHITE, DARKGRAY), p(BLACK, WHITE), p(BLACK, YELLOW), p(BLACK, CYAN), p(WHITE, DARKGRAY)]),
             switcher: pick(face),
             switcher_selected: pick(sel),
             window: pick(sheet),
             window_active: pick(sel),
-            window_inactive: pick([p(WHITE, DARKGRAY), p(LIGHTGRAY, BLACK), p(BLACK, LIGHTGRAY), p(WHITE, DARKGRAY), p(WHITE, DARKGRAY)]),
-            window_border: fg([BLACK, BLACK, BLACK, YELLOW, BLACK]),
-            content: pick([p(BLACK, WHITE), p(LIGHTGRAY, BLACK), p(BLACK, WHITE), p(YELLOW, BLACK), p(BLACK, WHITE)]),
+            window_inactive: pick([p(WHITE, DARKGRAY), p(LIGHTGRAY, BLACK), p(BLACK, LIGHTGRAY), p(WHITE, DARKGRAY), p(WHITE, DARKGRAY), p(LIGHTGRAY, DARKGRAY)]),
+            window_border: fg([BLACK, BLACK, BLACK, YELLOW, BLACK, BLACK]),
+            content: pick([p(BLACK, WHITE), p(LIGHTGRAY, BLACK), p(BLACK, WHITE), p(YELLOW, BLACK), p(BLACK, WHITE), p(LIGHTGRAY, BLACK)]),
             content_selected: pick(sel),
             menu: pick(sheet),
             menu_selected: pick(sel),
-            button_close: pick([p(WHITE, RED), p(WHITE, RED), p(WHITE, RED), p(BLACK, WHITE), p(WHITE, RED)]),
+            button_close: pick([p(WHITE, RED), p(WHITE, RED), p(WHITE, RED), p(BLACK, WHITE), p(WHITE, RED), p(WHITE, RED)]),
             icons: self.icons(),
         }
     }
@@ -127,6 +137,10 @@ impl Preset {
         match self {
             Preset::Classic | Preset::Vga => {}
             Preset::Dark => set(&mut c, IconColor::Text, LIGHTGRAY),
+            Preset::Vex => {
+                set(&mut c, IconColor::Text, LIGHTGRAY);
+                set(&mut c, IconColor::Vex, PINK);
+            }
             Preset::Light => {
                 for (k, v) in [
                     (IconColor::Terminal, GREEN),
@@ -252,6 +266,15 @@ impl Look {
 pub const CLASSIC_PALETTE: [u32; 16] = [
     0x000000, 0x1C3F94, 0x2E8B3E, 0x0F7480, 0xB3262B, 0x8E3A8C, 0xB5731A, 0xC0C0C0, 0x5F5F5F, 0x5B8CFF, 0x5FD36B, 0x5FD3E0,
     0xF0605A, 0xF07FD0, 0xF5D547, 0xFFFFFF,
+];
+
+/// Vex's palette (D-021): vexar.gr's colours (`Vexar.gr/public/assets/css/style.css`, `:root`)
+/// where the site has one for the slot, classic's elsewhere. black = `--bg`, magenta = `--primary`
+/// (the purple of the V logo), pink = `--link`, lightgray = `--text`, darkgray = `--surface-2`,
+/// lightblue = `--info`, lightgreen = `--success`, lightred = `--danger`, yellow = `--warning`.
+pub const VEX_PALETTE: [u32; 16] = [
+    0x0C0C0E, 0x1C3F94, 0x2E8B3E, 0x0F7480, 0xB3262B, 0x8B47F5, 0xB5731A, 0xDEDEE3, 0x222226, 0x7CB0FF, 0x4FC27A, 0x5FD3E0,
+    0xF2555A, 0xB794FF, 0xF0B232, 0xFFFFFF,
 ];
 
 /// The standard VGA palette (the `vga` preset, today's colours).

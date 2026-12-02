@@ -294,8 +294,8 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
     let mut look = theme::current();
     let changed = match a.pos[..] {
         [] if a.has('r') => {
-            look = Theme::CLASSIC;
-            String::from("the classic looks")
+            look = Theme::DEFAULT;
+            String::from("the vex looks")
         }
         [] => return list_theme(&mut out, &look),
         _ if a.has('r') => return Err(CmdError::Usage),

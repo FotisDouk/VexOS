@@ -97,12 +97,13 @@ and a value it changes it at once, everywhere, and saves it:
   theme desktop.header yellow      one color: only the text color changes
   theme icon.dir lightred          icons have the desktop's background
   theme palette.blue #1e3a8a       what "blue" looks like (red, green and
-                                   blue in hex); 'default' resets it
+                                   blue in hex); 'default' gives it
+                                   vex's value
   theme clock 12h                  an option
   theme preset dark                ready-made looks
   theme shell                      just shows one setting
   theme accent #c04000             the one accent colour
-  -r  --reset        back to the classic looks
+  -r  --reset        back to the default looks (vex)
   -n  --no-save      change the looks now, but do not save them
   -p  --page         pause after every screenful
 Color names: black blue green cyan red magenta brown lightgray darkgray
@@ -200,15 +201,17 @@ the picture alone: whether it also fits beside the desktop's own memory
 is known once the desktop runs.
 A preset sets the wallpaper back to none.
 
-Presets: classic (light gray windows with navy title bars, light gray
-on black in terminals, a teal text desktop), vga (the colors before that:
-the standard VGA palette and a blue desktop), dark, light and amber (an
-amber monochrome screen, through the palette). A preset sets every
-setting; change single ones afterwards. 'palette.<color> default' gives
-a color classic's value.
+Presets: vex, the default (Vexar's black and purple: dark gray windows,
+purple title bars and selections, light gray on black in terminals and
+a black text desktop; magenta is the purple, pink a light purple),
+classic (light gray windows with navy title bars, a teal text desktop),
+vga (the colors before classic: the standard VGA palette and a blue
+desktop), dark, light and amber (an amber monochrome screen, through the
+palette). A preset sets every setting; change single ones afterwards.
 
 Saved in /system/theme.cfg, one setting per line in the same form as the
-command, read at every start. You can edit it: settings it does not list
-keep their classic values, and lines it cannot use are reported at boot.
+command, read at every start; with no file the system starts in vex. You
+can edit it: settings it does not list keep vex's values, and lines it
+cannot use are reported at boot.
 All 16 background colors work: the system turns off VGA's blinking text,
 which would otherwise take bit 7 of the color byte.

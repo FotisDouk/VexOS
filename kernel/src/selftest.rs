@@ -828,7 +828,8 @@ fn theme_settings() {
     let (partial, errors) = Theme::parse("# comment\nshell white on black\nbogus 1\n");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(partial.attr(Item::Shell), attr(White, Black));
-    assert_eq!(partial.attr(Item::Desktop), Theme::CLASSIC.attr(Item::Desktop), "the rest stays classic");
+    assert_eq!(partial.attr(Item::Desktop), Theme::DEFAULT.attr(Item::Desktop), "the rest is the default");
+    assert_eq!(Theme::parse("").0, Theme::DEFAULT, "an empty theme.cfg is the default (vex)");
     assert_eq!(t.accent, [0xc0, 0x40, 0x00]);
     assert_eq!(t.look().accent, 0xC04000, "the accent reaches the chrome");
     assert_eq!(t.look().menu_dim, Some(t.look().menu_dim()), "a set menu.dim is used as it is");
@@ -843,6 +844,19 @@ fn theme_settings() {
         assert_eq!((preset.wallpaper, preset.wallpaper_mode), (theme::Wallpaper::None, theme::WallpaperMode::Fill), "{name}: black (D-019)");
     }
     assert_eq!(theme::preset("classic"), Some(Theme::CLASSIC), "Theme::CLASSIC is the classic preset");
+    // vex (D-021) is the default: its own preset, listed first, with vexar.gr's black and purple.
+    assert_eq!(theme::preset("vex"), Some(Theme::VEX), "Theme::VEX is the vex preset");
+    assert_eq!(Theme::DEFAULT, Theme::VEX);
+    assert_eq!(PRESETS[0].0, "vex");
+    assert_eq!(gfx::ui::preset::Preset::DEFAULT.name(), "vex");
+    assert_eq!(PRESETS.len(), gfx::ui::preset::Preset::ALL.len(), "every design preset is a theme preset");
+    let vex = Theme::VEX;
+    assert_eq!((vex.palette[0], vex.palette[5], vex.palette[13]), ([0x0C, 0x0C, 0x0E], [0x8B, 0x47, 0xF5], [0xB7, 0x94, 0xFF]));
+    assert_eq!(vex.accent, [0xB7, 0x94, 0xFF]);
+    for item in [Item::WindowActive, Item::MenuSelected, Item::ContentSelected, Item::TaskbarActive, Item::SwitcherSelected, Item::DesktopSelected] {
+        assert_eq!(vex.attr(item), attr(White, Magenta), "vex selects in purple");
+    }
+    assert_eq!(vex.attr(Item::Shell), DEFAULT_ATTR, "vex terminals are lightgray on black");
     assert!(theme::preset("dark") != Some(Theme::CLASSIC));
     // vga is the looks before the new classic: the VGA palette, a blue desktop.
     let vga = theme::preset("vga").unwrap();
@@ -851,11 +865,11 @@ fn theme_settings() {
     assert_eq!(vga.attr(Item::TaskbarClock), attr(Black, Cyan));
     assert_eq!(Theme::CLASSIC.palette[3], [0x0F, 0x74, 0x80], "classic's teal");
     let mut p = Theme::CLASSIC;
-    p.set("palette.cyan", &["#000000"]).unwrap();
-    p.set("palette.cyan", &["default"]).unwrap();
-    assert_eq!(p.palette[3], Theme::CLASSIC.palette[3], "default is classic's value");
+    p.set("palette.magenta", &["#000000"]).unwrap();
+    p.set("palette.magenta", &["default"]).unwrap();
+    assert_eq!(p.palette[5], [0x8B, 0x47, 0xF5], "default is the default theme's value");
     // The picture and Paint icons: every preset sets them; Paint starts as Terminal's color.
-    for (name, image) in [("classic", "pink"), ("vga", "pink"), ("dark", "pink"), ("light", "magenta"), ("amber", "yellow")] {
+    for (name, image) in [("vex", "pink"), ("classic", "pink"), ("vga", "pink"), ("dark", "pink"), ("light", "magenta"), ("amber", "yellow")] {
         let preset = theme::preset(name).unwrap();
         assert_eq!(preset.value("icon.image").as_deref(), Some(image), "{name} icon.image");
         assert_eq!(preset.value("icon.paint"), preset.value("icon.terminal"), "{name} icon.paint");
@@ -887,6 +901,9 @@ fn theme_settings() {
     assert_eq!(run("theme shell").unwrap(), "shell yellow on blue\n");
     assert!(run("theme -n preset nosuch").unwrap_err().contains("no preset"));
     assert!(run("theme -n desktop.frame red on blue").is_err());
+    let out = run("theme -rn").expect("theme -rn");
+    assert!(out.contains("vex looks") && out.contains("not saved"), "{out}");
+    assert_eq!(theme::current(), Theme::DEFAULT, "-r is the default looks");
     let list = run("theme").unwrap();
     assert!(list.contains("icon.vex") && list.contains("Ready-made looks") && list.contains("lightgreen"), "{list}");
     theme::apply(saved);
