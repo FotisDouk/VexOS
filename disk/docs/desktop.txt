@@ -42,8 +42,8 @@ question, to the monitor's preferred resolution (if that is at most
 session: when you leave, the old mode comes back, and 'display' and
 /system/display.cfg are not changed. If no such mode can be set, or the
 memory is not enough, 'desktop' prints one line saying why, for example
-  not enough memory for the graphics desktop (needs 14 MiB, 9 MiB free)
-followed by ": starting the text desktop", and starts the text desktop. The
+  not enough memory: needs 14 MiB, 9 MiB free: starting the text desktop
+and starts the text desktop. The
 memory needed is 8 bytes for each pixel of the screen plus 8 MiB: 14 MiB
 at 1024x768, 24 MiB at 1920x1080, 72 MiB at 3840x2160.
 

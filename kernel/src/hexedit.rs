@@ -346,6 +346,8 @@ impl HexEditor {
                 let col = prompt.len();
                 (prompt, Some(col))
             }
+            // The quit warning takes the whole row, so none of it is cut off by the mode field.
+            None if self.quit_armed && !self.message.is_empty() => (alloc::format!(" {}", self.message), None),
             None => {
                 let name = alloc::format!(" {}{}", self.path, if self.modified { " [modified]" } else { "" });
                 let hint = if self.message.is_empty() {

@@ -382,6 +382,15 @@ impl Editor {
             console::place_cursor(self.text_rows, col);
             return;
         }
+        if self.quit_armed && !self.message.is_empty() {
+            // The quit warning takes the whole row, so none of it is cut off by the position.
+            let mut status = alloc::format!(" {}", self.message);
+            status.truncate(width);
+            self.draw(self.text_rows, status.into_bytes(), Style::Inverse);
+            self.message.clear();
+            console::place_cursor(self.line - self.top, self.col - self.left);
+            return;
+        }
         let file = self.path.as_deref().unwrap_or(UNTITLED);
         let name = alloc::format!(" {}{}", file, if self.modified { " [modified]" } else { "" });
         let position = alloc::format!("Ln {}, Col {} ", self.line + 1, self.col + 1);

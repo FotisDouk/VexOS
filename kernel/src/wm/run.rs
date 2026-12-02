@@ -107,7 +107,7 @@ fn pick_mode() -> Result<Option<Mode>, String> {
 
 fn memory_message(w: u32, h: u32) -> String {
     format!(
-        "not enough memory for the graphics desktop (needs {} MiB, {} MiB free)",
+        "not enough memory: needs {} MiB, {} MiB free",
         mib(needs(w as usize, h as usize)),
         mib(free_for_desktop())
     )
