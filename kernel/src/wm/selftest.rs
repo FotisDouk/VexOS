@@ -434,6 +434,16 @@ pub fn controls() {
     i.release();
     assert_eq!(i.press(0, 30, 30, 2010), IconAction::NewTerminal, "a double-click opens it");
     i.release();
+    // Esc during a drag puts the icon back, and letting go then does nothing
+    let i = &mut ui.icons;
+    i.press(4, 150, 450, 3000);
+    assert!(i.drag_to(350, 450, Some((3, 4))));
+    assert_eq!(ui.key(&mut desk, Key::Escape), Some(ui::Action::None), "Esc is taken by the drag");
+    assert!(ui.icons.drag.is_none());
+    assert_eq!(ui.icons.drag_to(360, 450, Some((3, 4))), false);
+    assert_eq!(ui.icons.release(), IconAction::None);
+    assert_eq!(ui.icons.pos[4], (1, 4), "the icon stayed");
+    assert_eq!(ui.key(&mut desk, Key::Escape), None, "without a drag Esc goes on as usual");
 
     // Hit tests: the taskbar, a window's button, an icon where no window is.
     let id = desk.open(1, 101, "Terminal", (80, 25));
@@ -448,6 +458,29 @@ pub fn controls() {
     assert_eq!(ui.hit(&desk, 113, 480), None, "the cell's margin is wallpaper");
     let f = desk.get(id).unwrap().frame(&m);
     assert_eq!(ui.hit(&desk, f.client.x + 5, f.client.y + 5), None, "a window is not the desktop's");
+
+    // Many windows: the taskbar scrolls to the focused button, and its arrows scroll it away
+    // and keep it there until the focus or the windows change.
+    {
+        let mut many = Desk::new(m);
+        let mut u = Ui::new();
+        let n = 50;
+        let ids: Vec<u32> = (0..n).map(|k| many.open(1 + k, 200 + k as u32, "Terminal", (80, 25))).collect();
+        u.tick(&mut many);
+        let first = |u: &Ui, d: &Desk| u.bar_layout(d, m.screen, ids.len()).first;
+        let shown = u.bar_layout(&many, m.screen, ids.len()).shown;
+        assert!(shown < n && first(&u, &many) == n - shown, "the last (focused) button shows");
+        u.click(&mut many, Hit::Back, crate::mouse::Button::Left);
+        u.click(&mut many, Hit::Back, crate::mouse::Button::Left);
+        u.tick(&mut many);
+        assert_eq!(first(&u, &many), n - shown - 2, "two to the left, kept after a step");
+        u.click(&mut many, Hit::Forward, crate::mouse::Button::Left);
+        u.tick(&mut many);
+        assert_eq!(first(&u, &many), n - shown - 1);
+        many.focus(Some(ids[0]));
+        u.tick(&mut many);
+        assert_eq!(first(&u, &many), 0, "a new focus scrolls to its button");
+    }
 
     // The Start menu.
     ui.toggle_start(&mut desk, true);

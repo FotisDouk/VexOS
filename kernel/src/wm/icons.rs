@@ -263,6 +263,12 @@ impl Icons {
         changed
     }
 
+    /// Esc during a drag: the icon stays where it was and the release does nothing. Returns the
+    /// drag that was cancelled (to redraw its cells).
+    pub fn cancel_drag(&mut self) -> Option<Drag> {
+        self.drag.take()
+    }
+
     /// The button was let go: a picked-up icon goes to the cell under the pointer (an icon
     /// there takes its old cell) and the places are saved; off the grid nothing moves.
     pub fn release(&mut self) -> Action {

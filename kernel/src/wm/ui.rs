@@ -209,6 +209,9 @@ pub struct Ui {
     pub icons: Icons,
     /// The first taskbar button shown when they scroll.
     bar_first: usize,
+    /// The focused window and the number of windows when the taskbar last scrolled to the
+    /// focused button: it scrolls there again only when one of them changes, so the arrows work.
+    bar_seen: (Option<u32>, usize),
 }
 
 /// `a` with `b`, either of which may be empty.
@@ -295,6 +298,7 @@ impl Ui {
             pointer: (-1, -1),
             icons,
             bar_first: 0,
+            bar_seen: (None, 0),
         }
     }
 
@@ -912,6 +916,12 @@ impl Ui {
     /// A key while a menu or a keyboard move is open: `Some` if it was taken (and what the
     /// manager should do), `None` to handle it as usual.
     pub fn key(&mut self, desk: &mut Desk, key: Key) -> Option<Action> {
+        // Esc while an icon is dragged puts it back; letting go then does nothing
+        if key == Key::Escape && self.icons.drag.is_some() {
+            let before = self.icons.cancel_drag();
+            self.damage_drag(desk, before);
+            return Some(Action::None);
+        }
         if self.keymove.is_some() {
             self.keymove_key(desk, key);
             return Some(Action::None);
@@ -1347,13 +1357,16 @@ impl Ui {
             // the clock's width may move the buttons too
             desk.damage(Self::bar(&desk.m));
         }
-        // keep the focused window's button in view
+        // bring the focused window's button into view when the focus or the windows change;
+        // otherwise the strip stays where the arrows scrolled it
         let ids = Self::bar_ids(desk);
         let l = self.bar_layout(desk, desk.m.screen, ids.len());
+        let seen = (desk.focused, ids.len());
         let first = match desk.focused.and_then(|f| ids.iter().position(|&id| id == f)) {
-            Some(i) => l.first_showing(i),
-            None => l.first,
+            Some(i) if seen != self.bar_seen => l.first_showing(i),
+            _ => l.first,
         };
+        self.bar_seen = seen;
         if first != self.bar_first {
             self.bar_first = first;
             desk.damage(Self::bar(&desk.m));
