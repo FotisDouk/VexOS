@@ -498,7 +498,7 @@ fn corner(tok: &[u8]) -> Result<Corner, Bad> {
     Ok(Corner { v: index(v).ok_or(Bad::Number)?, vt: idx(vt)?, vn: idx(vn)? })
 }
 
-/// An integer with an optional sign; saturates at the `i64` limits.
+/// An integer with an optional sign; `None` when it is not digits or does not fit an `i64`.
 fn index(t: &[u8]) -> Option<i64> {
     let (neg, digits) = match t.split_first() {
         Some((b'-', d)) => (true, d),
@@ -508,7 +508,10 @@ fn index(t: &[u8]) -> Option<i64> {
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let n = digits.iter().fold(0i64, |n, &d| n.saturating_mul(10).saturating_add((d - b'0') as i64));
+    let mut n = 0i64;
+    for &d in digits {
+        n = n.checked_mul(10)?.checked_add((d - b'0') as i64)?;
+    }
     Some(if neg { -n } else { n })
 }
 

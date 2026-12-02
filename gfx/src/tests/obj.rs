@@ -360,8 +360,23 @@ fn every_error_names_its_line() {
         ("v 0 0 0\nvn 0 0 1\nf 1//1 1//2 1//1\n", "face on line 3 uses normal 2 but there is only 1"),
         ("v 0 0 0\nf 1/1 1/1 1/1\n", "face on line 2 uses texture coordinate 1 but there are none"),
         ("v 0 0 0\nvt 0 0\nf 1/-2 1 1\n", "face on line 3 uses texture coordinate -2 but there is only 1"),
-        ("v 0 0 0\nf 1 1 99999999999999999999999\n", "face on line 2 uses vertex 9223372036854775807 but there is only 1"),
-        ("v 0 0 0\nf 1 1 -99999999999999999999999\n", "face on line 2 uses vertex -9223372036854775807 but there is only 1"),
+        ("v 0 0 0\nf 1 1 99999999999999999999999\n", "line 2: bad number"),
+        ("v 0 0 0\nf 1 1 -99999999999999999999999\n", "line 2: bad number"),
+        ("v 0 0 0
+f 1 1 99999999999999999999
+", "line 2: bad number"),
+        ("v 0 0 0
+f 1/99999999999999999999 1 1
+", "line 2: bad number"),
+        ("v 0 0 0
+f 1//99999999999999999999 1 1
+", "line 2: bad number"),
+        ("v 0 0 0
+f 1 1 9223372036854775808
+", "line 2: bad number"),
+        ("v 0 0 0
+f 1 1 9223372036854775807
+", "face on line 2 uses vertex 9223372036854775807 but there is only 1"),
     ];
     for (src, want) in cases {
         assert_eq!(err(src), *want, "{src:?}");
