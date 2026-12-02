@@ -12,8 +12,9 @@ kernel. A file that does not exist yet starts empty and is created when
 you first save; its directory must already exist. Nothing is written to
 disk until you save. Both editors use the whole screen: the last row is
 the status bar and the rows above it show the file (in VGA text mode:
-the file in rows 1-24, the status bar in row 25; on the desktop one row
-less, as the taskbar is below). In a larger
+the file in rows 1-24, the status bar in row 25; on the text desktop one
+row less, as the taskbar is below; in a window, the window's inside, see
+"In a window"). In a larger
 screen mode ('display', commands/screen.txt) they show more; if the mode
 changes while an editor is open, it is drawn again at the new size. The
 colors come from the theme ('editor', 'editor.status', 'editor.dim').

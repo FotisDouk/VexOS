@@ -1,120 +1,241 @@
 THE DESKTOP
 ===========
 
-The desktop is a text-mode home screen on top of the shell: a grid of
-icons for your files, a taskbar with a clock, and several programs open
-at the same time that you switch between with Alt+Tab. Everything can be
-done with the keyboard (or a serial terminal); a PS/2 mouse also works on
-the home screen, on the taskbar and in paint (mouse.txt, and below).
+The desktop is the graphical home screen on top of the shell: windows over
+a wallpaper, icons for your files, a taskbar with a Start menu and a clock.
+Terminals, editors, the Files window and the picture programs each have a
+window, and you can have many open at once. Everything can be done with the
+keyboard (or a serial terminal); a PS/2 mouse also works (mouse.txt).
+
+There are two desktops. 'desktop' starts the windowed desktop, described
+first. On a computer that cannot show a graphics mode, or with 'desktop
+-t', you get the text desktop, described in its own section at the end:
+the same idea in text cells, without windows.
 
 Starting and leaving
 --------------------
-  desktop      (in the shell) starts it; the home screen appears
-  Ctrl-Q       (on the home screen) leaves it. If tasks are still open
-               it asks first, then closes them all.
-Leaving puts the shell's screen back as it was. To start in the desktop
-at every boot, put the line 'desktop' in /system/startup.v (shell.txt).
+  desktop       (in the shell) starts the windowed desktop
+  desktop -t    starts the text desktop (see "The text desktop")
+  Ctrl-Q        (when no window has the keyboard: click the wallpaper, or
+                Alt+H) leaves the desktop. Start > Leave desktop does the
+                same. With windows open it asks "Close N windows and
+                leave? (y/n)"; y closes them all (as 'kill' does, see
+                "Closing tasks") and leaves, n changes nothing. With no
+                window open it leaves at once.
+Leaving puts the shell's screen back as it was. To start in the desktop at
+every boot, put the line 'desktop' in /system/startup.v (shell.txt).
+Typed on a running desktop, 'desktop' says "the desktop is already
+running".
+
+The windowed desktop needs a graphics mode (commands/screen.txt). Started
+from the shell in a graphics mode of at least 800x600 pixels it uses the
+mode as it is. Started from text mode it switches by itself, without a
+question, to the monitor's preferred resolution (if that is at most
+1920x1080), else 1024x768, else 800x600. That mode is only for this
+session: when you leave, the old mode comes back, and 'display' and
+/system/display.cfg are not changed. If no such mode can be set, or the
+memory is not enough, 'desktop' prints one line saying why, for example
+  not enough memory for the graphics desktop (needs 14 MiB, 9 MiB free)
+followed by ": starting the text desktop", and starts the text desktop. The
+memory needed is 8 bytes for each pixel of the screen plus 8 MiB: 14 MiB
+at 1024x768, 24 MiB at 1920x1080, 72 MiB at 3840x2160.
 
 The screen
 ----------
-  other rows   the task in front: the home screen, a terminal, an
-               editor or a program
-  last row     the taskbar: Home and every open task with its number
-               (the one in front highlighted), then the date and time.
-               With the mouse, click Home or a task to switch to it.
-Every task has a screen of its own. A task that is not in front keeps
-writing to its own screen, and you see it when you switch to it. Under
-the desktop, terminals and programs have one row less than the screen:
-24 in VGA text mode, more in larger modes ('display', see
-commands/screen.txt). 'display' and 'theme' work on the desktop too:
-everything is laid out and drawn again at once.
+From back to front: the wallpaper, the icons, the windows, the taskbar at
+the bottom, then menus, and last the mouse pointer. The texts of the
+desktop (titles, menus, icon names, the clock) use the UI font
+(credits.txt); the text inside terminals and editors keeps the 8x16 cells.
+Sizes below are in pixels at text size 100%: at 'display -s 200' every
+measure is twice as big.
+The wallpaper is the 'desktop' color with a dot grid and a large V; 'theme
+wallpaper none' gives the plain color. 'display' and 'theme' work on the
+desktop: everything is laid out and drawn again at once, and every window
+is kept (those that no longer fit are moved or made smaller). 'display
+text' is refused ("leave the desktop first"), and so is a size and text
+size that leave less than 400x300 pixels at 100%.
 
-The home screen
----------------
-It shows the folder /desktop as icons: first 'Terminal' (a new shell),
-'Files' (the whole disk, /) and 'Paint' (a blank canvas, images.txt),
-then the folders and the files in /desktop. Anything you put in /desktop
-appears there. Other folders open in the same grid, with '..' (the folder
-above) first. The box of an icon shows the file type: DIR TXT ASM VEX V
-SYS BOOT RAW IMG (a picture). The grid has as many
-columns as fit (5 on an 80-column screen, one per 16 columns) and as many
-rows as fit; more icons scroll.
-  arrows        choose an icon: Left/Right go through the icons in
-                reading order, Up/Down to the nearest icon above/below
-  Home / End    the first / last icon      PgUp / PgDn   a screenful
-  Enter         open it (see below)
+The icons
+---------
+They show the folder /desktop: first 'Terminal' (a new shell), 'Files'
+(the whole disk, /) and 'Paint' (a blank canvas, images.txt), then the
+folders and files in /desktop. Anything you put in /desktop appears there.
+They fill columns from the top left. The picture on an icon shows the file
+type (folder, text, program, picture, ...).
+Alt+H, or a click on the wallpaper, gives the icons the keyboard:
+  arrows        choose an icon (Left/Right in reading order, Up/Down to
+                the nearest icon above/below)
+  Home / End    the first / last icon       PgUp / PgDn   a screenful
+  Enter         open it ("Opening files"); a folder opens a Files window
   E             open the file in the editor, even a program or a picture
                 (a picture opens in the hex editor)
-  P             paint: open the chosen picture in paint, or a blank
-                canvas (on an icon that is no picture the message row
-                says so)
-  M             move the chosen icon (below)
-  A             arrange: put this folder's icons back in order
-  T             a new terminal, in the folder shown
+  P             paint: open the chosen picture, or a blank canvas
+  M             move the chosen icon: arrows move it, an icon in the way
+                swaps places, Enter or M puts it down, Esc puts everything
+                back
+  A             arrange: put the icons back in order
+  T             a new terminal
   R             read the folder again (after changes)
-  Backspace     the folder above (from / back to /desktop)
-  Esc           back to /desktop
   Ctrl-Q        leave the desktop
-Errors (a folder that cannot be read, too many tasks, ...) show above
-the row of key reminders.
-
-The mouse
----------
-With a PS/2 mouse (mouse.txt) the home screen, every folder grid and the
-taskbar can be used by pointing. A pointer shows once the mouse has been
-moved (a highlighted cell in VGA text mode, an arrow in graphics modes)
-and hides when you press a key. Each action has a key; the keys still
-work.
-  left click on an icon         chooses it, like the arrows; the message
-                                row reminds you of the double-click and
-                                the drag
-  left double-click on an icon  opens it, like Enter (two presses within
-                                400 ms)
-  press on an icon and move     picks the icon up, like M (see "Moving
-  the pointer 4 pixels or more  icons"): it follows the pointer cell by
-                                cell; letting go puts it down, and
-                                saves the places; letting go outside the
-                                grid, or Esc, puts it back
-  click on empty space, the     nothing; the chosen icon stays chosen
-  header or the key reminders
-  left click on Home (taskbar)  goes to the home screen at /desktop, like
-                                Esc does, also from a folder grid, and when
-                                the home screen is already in front on a
-                                folder (it goes back to /desktop)
-  left click on a task (bar)    brings that task to the front, like
-                                Alt+Tab; the clock and the empty part of
-                                the bar do nothing
-  right and middle buttons      nothing
-The taskbar answers from every task, but a terminal, an editor or a
-picture viewer in front gets no clicks of its own: they do nothing there.
-Paint is the other place that uses the mouse (images.txt).
-
-Moving icons
-------------
-Press M on an icon, then the arrow keys move it one cell at a time; an
-icon in the way swaps places with it. Enter (or M again) puts it down,
-Esc puts everything back. With the mouse: press on the icon and drag it;
-it is put down in the cell under the pointer when you let go. Icons can
-go anywhere in the grid, leaving
-gaps. Putting one down saves where every icon of that folder is, in
-/system/icons.cfg, so they stay there after a restart; new files appear
-in the first free cell. A puts the folder back in automatic order (and
-forgets its saved places). An icon saved in a column the screen is too
-narrow for is placed in a free cell until the screen is wide enough
-again. The file has one line per icon, which you may edit:
+The mouse: a click chooses an icon, a double-click opens it, dragging one
+moves it (let go outside the free cells, or press Esc, to put it back).
+Places are saved in /system/icons.cfg, which has one line per icon that you
+may edit (the file is shared with the text desktop):
   "/desktop" "welcome.txt" 3 0      folder, icon, column, row (from 0)
   "/desktop" :terminal 0 1          :terminal :files :up = built-in icons
 
-Colors
-------
-Every color of the desktop (background, icons by type, the taskbar, the
-Alt+Tab list, ...) and the clock's format can be changed with 'theme'
-(commands/screen.txt), e.g. 'theme preset dark' or 'theme clock 12h'.
+Windows
+-------
+Every task has a window: a title bar with the program's icon and title and
+three buttons at the right (_ minimise, [] maximise or restore, X close),
+and the contents below it. A new window takes the keyboard and opens a
+little down and to the right of the one before (32 pixels), on the work
+area, which is the screen above the taskbar. A terminal or an editor is 80
+by 25 text cells inside; a window is never larger than the work area, and
+never smaller than 200x120 pixels. The inside of a text window is always
+whole cells, and the program is told the new size when you resize it: the
+shell, the editors and 'view' draw again to fit.
+  Focus       One window has the keyboard (its title bar is in color). A
+              click, Alt+Tab or its taskbar button gives it the keyboard
+              and puts it in front. A click on the wallpaper gives it to
+              the icons. Closing or minimising the focused window passes
+              the keyboard to the one used before.
+  Move        Drag the title bar, or Alt+Space then M: the arrows move the
+              window 8 pixels at a time, Enter puts it there, Esc puts it
+              back. At least 64 pixels of the title bar always stay on the
+              screen, and it never goes above the work area.
+  Resize      Drag an edge or a corner, or Alt+Space then S: the arrows
+              move the right and bottom edges 8 pixels at a time while a
+              ring shows the new size, Enter ends, Esc puts it back.
+  Minimise    The _ button, Alt+M, or a click on the window's own taskbar
+              button while it has the keyboard. The window hides and its
+              button stays; a click on the button, or Alt+Tab, brings it
+              back. A hidden window keeps running.
+  Maximise    The [] button (then it shows the restore button), Alt+X, or
+              a double-click on the title bar. The window fills the work
+              area. Dragging the title bar of a maximised window gives it
+              back its size under the pointer.
+  Snap        Drag a title bar to the left or right edge of the screen:
+              the window takes that half of the work area; to the top
+              edge: it maximises. An outline shows where it will land
+              before you let go. Alt+[ and Alt+] do the halves from the
+              keyboard (not over serial). Snapping again, or dragging the
+              window away, gives back its old size.
+  Full screen Alt+F: the window covers the whole screen, taskbar included,
+              and has no title bar. Alt+F again gives it back; Alt+Tab,
+              Alt+S and Alt+Q still work.
+  Close       The X button, Alt+Q, or Alt+Space then C. It is the
+              program's own quit: an editor or paint with unsaved changes
+              warns and stays open, and closing it again discards them.
+              A terminal closes and stops what ran in it.
+  Window menu Alt+Space, a click on the icon at the left of the title bar,
+              or a right click on the title bar: Restore, Move, Size,
+              Minimise, Maximise, Close, with their keys shown. Entries
+              that do not apply (Move while maximised) are grey. The
+              underlined letter picks, as do the arrows and Enter; Esc
+              closes the menu.
+The buttons light up under the pointer, and the close button turns red.
+Esc never closes a window.
+
+The keys
+--------
+These Alt keys belong to the desktop and are not passed to programs:
+  Alt+S         Start menu (also the Win key, Ctrl+Esc)
+  Alt+Tab       switch windows (Alt+Shift+Tab goes backwards)
+  Alt+H         show the desktop: minimise every window; again, bring them
+                back (also Win+D). It also gives the icons the keyboard.
+  Alt+T         a new terminal
+  Alt+Q         close the window (also Alt+F4)
+  Alt+M         minimise (also Win+Down)
+  Alt+X         maximise or restore (also Win+Up)
+  Alt+[  Alt+]  snap to the left / right half (also Win+Left, Win+Right)
+  Alt+F         full screen on or off (also F11)
+  Alt+Space     the window menu
+Every other key goes to the window that has the keyboard, so a program's
+own keys (Ctrl-S, Ctrl-Q, Esc, F keys, ...) work as the manual says. The
+keys of a .vex program that are taken by the desktop are listed in
+syscalls.txt. Over a serial terminal each Alt key is Esc and then the key
+(Esc t, Esc q, Esc Tab, Esc h, Esc s, Esc m, Esc x, Esc f, Esc space).
+Alt+[ and Alt+] do NOT work there: Esc then [ is how a terminal starts
+every arrow and function key, so they are not available over serial. Snap
+by dragging, or with a real keyboard.
+
+Alt+Tab
+-------
+Hold Alt and press Tab: a card for each window of the desktop appears, most
+recently used first, minimised ones included, with its icon and title.
+Tab or the arrows move the choice (Alt+Shift+Tab goes back), and letting
+go of Alt switches to the chosen window. While the cards show, Enter
+switches at once and Esc cancels. A quick Alt+Tab switches back and forth
+between the last two windows. With the mouse, click a card. On a serial
+terminal Alt cannot be held: Esc then Tab switches at once to the window
+used before. In a QEMU window on Windows, Windows may take Alt+Tab for
+itself: let QEMU grab the keyboard first (Ctrl+Alt+G in its window), or
+use the serial terminal.
+
+The taskbar
+-----------
+At the bottom, left to right:
+  Start         opens the Start menu (also Alt+S)
+  windows       one button per window, in the order they were opened: the
+                one with the keyboard is marked, a minimised one is dim.
+                Click: give it the keyboard; or restore it; or, when it
+                already has the keyboard, minimise it. Middle click closes
+                the window, right click opens its window menu. The buttons
+                get narrower as windows are added, then show only the
+                icon, and past that the strip scrolls with two arrow
+                buttons at its ends.
+  clock         the time, and the date ('theme clock', 'clock.seconds' and
+                'clock.date' change it, commands/screen.txt). Set the
+                clock with 'date -s' (commands/system.txt).
+  last strip    a narrow strip at the far right edge: it does what Alt+H
+                does.
+
+The Start menu
+--------------
+Opened by the Start button or Alt+S. Rows: Terminal, Files, Text Editor,
+Paint; Programs, Documents, Pictures, Manual; Leave desktop, Restart, Shut
+down.
+  Terminal      a new terminal         Files    a Files window on /
+  Text Editor   an editor window on an empty, untitled file (editor.txt)
+  Paint         paint on a blank canvas (images.txt)
+  Programs      a list of the programs in /programs; choosing one runs it
+                the way 'start' does, in a terminal-style window
+  Documents     a Files window on /desktop
+  Pictures      a Files window on /pictures
+  Manual        the text editor on /docs/index.txt (this manual)
+  Leave desktop as Ctrl-Q above; it asks only if windows are open
+  Restart       asks "Restart the computer? (y/n)", then does 'shutdown -r'
+  Shut down     asks "Shut down the computer? (y/n)", then 'shutdown'
+Keys: the arrows move, Home and End jump, a letter goes to the next row
+that starts with it, Enter picks. Right or Enter on Programs opens its
+list, Left closes it. Esc, or a click outside the menu, closes it.
+Questions (leaving with windows open, Restart, Shut down) dim the screen
+and wait: Y and N answer, Esc means no, Tab or the arrows move between the
+Yes and No buttons, Enter presses the one marked (No to start with).
+
+The mouse on the desktop
+------------------------
+With a PS/2 mouse (mouse.txt) the pointer shows once the mouse has moved
+and hides when you press a key. It is an arrow, and a double arrow over a
+window's edge or corner (the direction you can drag). In summary:
+  click on a window       gives it the keyboard and puts it in front; in a
+                          terminal, an editor or a picture viewer that is
+                          all it does (the keyboard does the rest); paint
+                          also gets the click (images.txt)
+  title bar               drag: move; double-click: maximise or restore;
+                          right click: the window menu
+  edge or corner          drag: resize
+  buttons _ [] X          click; they light up under the pointer
+  taskbar                 as above: click, middle click, right click
+  wallpaper and icons     click, double-click, drag, as in "The icons"
+Everything the mouse does has a key; with no mouse nothing is missing.
 
 Opening files
 -------------
-Enter on a folder shows it. Anything else opens in a new task, which
-comes to the front:
+Enter on a folder icon opens a Files window on it ("The Files window"). On
+the text desktop a folder opens in the same grid. Anything else opens in a
+new task of its own, which comes to the front:
   .vex .asm .v  runs it, in the folder shown. When it ends, its output
                 stays until you press a key; then the task closes.
   other text    the text editor (editor.txt); quitting it closes the
@@ -127,144 +248,212 @@ comes to the front:
   .raw
 'start' does the same from a terminal (commands/desktop.txt).
 
-Terminals
----------
-A terminal is a shell of its own, with its own current directory and
-history, starting in the folder the home screen showed. 'exit' closes
-it. Its taskbar entry shows the command it runs, e.g. "1 clock" while
-the program clock runs in terminal 1.
-
-Switching: Alt+Tab
-------------------
-On the PC keyboard, hold Alt and press Tab. A list of the tasks appears,
-the most recently used first, with the one you used before highlighted.
-Press Tab again (or the arrow keys) to move down the list, and let go of
-Alt to switch to the highlighted task. While the list shows, Enter
-switches at once and Esc cancels. A quick Alt+Tab switches back and
-forth between the last two tasks.
-  Alt+H         straight to the home screen
-In a QEMU window on Windows, Windows may take Alt+Tab for itself: let
-QEMU grab the keyboard first (Ctrl+Alt+G in its window), or use the
-serial terminal.
-With the mouse, a click on a task in the taskbar does the same as
-choosing it in this list.
-
-Tasks that draw pixels ('gview', 'paint') keep working with all this: in
-a graphics mode their picture is real pixels over the screen, and
-switching to another task leaves none of them behind. When you switch
-back they draw their picture again, and nothing you had done in them is
-lost.
-
-On a serial terminal Alt cannot be held: press Esc and then Tab, which
-switches at once to the task used before. Esc then h goes home. A
-terminal that sends Alt+key as Esc and the key makes Alt+Tab and Alt+H
-work too, if the computer running it lets them through. Esc on its own
-counts as the Escape key once nothing follows it for 50 ms.
-
-Tasks run at the same time
---------------------------
-The tasks take turns on the processor: 100 times a second the timer
-hands it to the next task that has something to do. So a program that
-computes or loops keeps running while you work in another task. The
-desktop itself (switching, the taskbar, the home screen) goes first
-whenever it has something to do, so it reacts at once even while
-programs keep the processor busy. Try
-'clock' (/programs/clock.asm, it shows the time every second) in a
-terminal, and switch away. A task that waits for a key or sleeps uses no
-time. Only the task in front gets the keys you type.
-
-Each running program has 16 MiB of memory of its own at 0x4000000 (a
-"program slot", see programs.txt), so up to 8 programs can run at once
-if the machine has RAM up to 192 MiB; with less RAM, fewer. When none is
-free, starting one more fails with "no free program memory". At most 62
-tasks can be open ("too many tasks"); each needs 64 KiB of memory, and
-when there is not enough, starting one fails with "not enough memory for
-a new task".
-
-Ctrl-C and closing tasks
-------------------------
-Ctrl-C stops the program of the task in front; its terminal stays.
-'tasks' lists the open tasks with their numbers. 'kill N' asks task N to
-close: its program stops, an editor quits WITHOUT saving, a terminal
-closes. 'kill -f N' ends it at once, without letting it finish; kernel
-memory the task was using is then lost until the next restart. Leaving
-the desktop asks every task to close, and ends any that has not closed
-after 2 seconds.
-
-The windowed desktop: wallpaper, taskbar, menus
------------------------------------------------
-In a graphics mode 'desktop' shows windows over a wallpaper (a dot grid
-and a large V; 'theme wallpaper none' for a plain color). Its texts use
-the UI font (credits.txt); terminals and editors keep the 8x16 cells.
-  icons         Terminal, Files and Paint, then /desktop's files, in
-                columns from the top left. Alt+H, or a click on the
-                wallpaper, gives them the keys: arrows choose, Enter
-                opens, E edit, P paint, T terminal, R read the folder
-                again, M then arrows and Enter move one (Esc puts it
-                back), A puts them in order. The mouse: click chooses,
-                double-click opens, drag moves. Places are saved in
-                /system/icons.cfg.
-  taskbar       Start, a button per window (click: focus it, or minimise
-                the one in front; middle click: close; right click: the
-                window menu; they shrink to icons, then scroll with the
-                arrows at their ends), the clock, and at the far right a
-                strip that does what Alt+H does.
-  Alt+S         the Start menu (also the Start button, Win, Ctrl+Esc):
-                arrows, Home, End, a letter (the next row starting with
-                it), Enter; Right or Enter on Programs opens the list of
-                /programs, Left closes it; Esc or a click outside closes
-                the menu. Terminal, Files, Text Editor (untitled),
-                Paint, Documents (/desktop), Pictures, Manual (this
-                manual's index), Leave desktop, Restart, Shut down.
-  Alt+Space     the window menu (also a click on the title bar's icon,
-                a right click on the title bar): Restore, Move, Size,
-                Minimise, Maximise, Close; the underlined letter picks.
-                Move and Size: arrows move the window (or its right and
-                bottom edges) 8 pixels at a time at 100% while a ring
-                shows where it goes; Enter puts it there, Esc does not.
-  Alt+Q Alt+M   close, minimise; Alt+X maximise or restore; Alt+F full
-                screen; Alt+[ and Alt+] the left and right half (not on
-                serial, where Esc then [ starts a key code).
-  dragging      a title bar moves its window; dragged to the left or
-                right edge of the screen it takes that half, to the top
-                it maximises: an outline shows where before you let go.
-                Edges and corners resize. The buttons light up under the
-                pointer; the close button turns red.
-  Alt+Tab       cards for the windows, most recent first: hold Alt, Tab
-                or the arrows move, let go to switch, Esc cancels.
-Questions (leaving with windows open, Restart, Shut down) dim the screen
-and wait: Y, N, Esc (no), Tab or the arrows move between Yes and No,
-Enter presses the one marked (No to start with).
-
-Programs in windows (the windowed desktop)
-------------------------------------------
-On the windowed desktop every task has a window of its own. Typed in a
-terminal window, 'edit', 'gview' and 'paint' open a new window and the
-prompt comes back at once, as 'start' does; 'view' stays inside the
-terminal's window. Errors (no such file, not a picture) are still one
-line in the terminal. Until windows get real pixels, gview and paint
-show their character forms there (commands/images.txt). Outside the
-windowed desktop these commands run where they were typed, as before.
-Closing a window (X button, Alt+Q) is the program's own quit, Ctrl-Q:
-an editor or paint with unsaved changes warns and stays open, and
-closing it again discards them.
+Programs in windows
+-------------------
+Typed in a terminal window, 'edit', 'gview' and 'paint' open a new window
+and the prompt comes back at once, as 'start' does; 'view' stays inside the
+terminal's window. Errors (no such file, not a picture) are still one line
+in the terminal. Until windows get real pixels, gview and paint show their
+character forms there (commands/images.txt). Outside the windowed desktop
+these commands run where they were typed, as before. Closing a window (X
+button, Alt+Q) is the program's own quit, Ctrl-Q: an editor or paint with
+unsaved changes warns and stays open, and closing it again discards them.
 
 The Files window
 ----------------
-'start' on a folder (start /pictures) opens a Files window: the icon
-grid of the home screen in a window, titled "/pictures - Files", with
-the same keys and mouse as the home screen above. Folders open in the
-same window (Backspace: the folder above, Esc: /desktop); files open in
-windows of their own, as "Opening files" says; T opens a terminal in
-the folder shown. Ctrl-Q closes the window (it does not leave the
-desktop there). Moving icons saves their places in /system/icons.cfg as
-on the home screen.
+'start' on a folder (start /pictures) opens a Files window: the icon grid
+of the home screen in a window, titled "/pictures - Files", with the same
+keys and mouse as the icons above. Folders open in the same window
+(Backspace: the folder above, Esc: /desktop); files open in windows of
+their own, as "Opening files" says; T opens a terminal in the folder
+shown. Ctrl-Q closes the window (it does not leave the desktop there).
+Moving icons saves their places in /system/icons.cfg as on the icons.
+
+Terminals
+---------
+A terminal is a shell of its own, with its own current directory and
+history. 'exit' closes it. Its window and taskbar button show the command
+it runs while one runs.
+
+Serial
+------
+The desktop keeps working over the serial port (hardware.txt). What you
+type goes to the window that has the keyboard, and the serial terminal
+shows that window's text (a terminal, an editor, 'view'). With no window
+having the keyboard it shows two lines:
+  VexOS desktop. Esc then t opens a terminal, Esc then Tab switches
+  windows, Ctrl-Q leaves the desktop.
+Alt+key is Esc and then the key, as in "The keys" (Alt+[ and Alt+] excepted:
+no snapping over serial). Esc on its own counts as the Escape key once
+nothing follows it for 50 ms. The serial terminal must be at least as large
+as the screen's text grid ('display', commands/screen.txt).
+
+Tasks run at the same time
+--------------------------
+The tasks take turns on the processor: 100 times a second the timer hands
+it to the next task that has something to do. So a program that computes
+or loops keeps running while you work in another window. The desktop itself
+(windows, the taskbar, the menus) goes first whenever it has something to
+do, so it reacts at once even while programs keep the processor busy. Try
+'clock' (/programs/clock.asm, it shows the time every second) in a
+terminal, and switch away. A task that waits for a key or sleeps uses no
+time. Only the window with the keyboard gets the keys you type.
+Each running program has 16 MiB of memory of its own at 0x4000000 (a
+"program slot", see programs.txt), so up to 8 programs can run at once if
+the machine has RAM up to 192 MiB; with less RAM, fewer. When none is free,
+starting one more fails with "no free program memory". At most 62 tasks can
+be open ("too many tasks"); each needs 64 KiB of memory, and when there is
+not enough, starting one fails with "not enough memory for a new task".
+
+Closing tasks
+-------------
+Ctrl-C stops the program of the window that has the keyboard; its terminal
+stays. 'tasks' lists the open tasks with their numbers. 'kill N' asks task
+N to close: its program stops, an editor quits WITHOUT saving, a terminal
+closes. 'kill -f N' ends it at once, without letting it finish; kernel
+memory the task was using is then lost until the next restart. Leaving the
+desktop asks every task to close, and ends any that has not closed after 2
+seconds.
+
+Colors
+------
+Every color of the desktop (wallpaper, windows, menus, the taskbar, the
+icons by type, ...) and the clock's format can be changed with 'theme'
+(commands/screen.txt), e.g. 'theme preset dark', 'theme accent #c04000' or
+'theme wallpaper none'. A theme change restyles the whole desktop at once.
 
 Limits
 ------
-* A program that turns interrupts off ('cli') and loops stops every
-  task, the taskbar clock and Alt+Tab, until it turns them back on.
-* While the disk is read or written, the other tasks wait; with the
-  BIOS disk driver (hardware.txt) that can take a moment.
-* The taskbar clock shows hours and minutes ('theme clock.seconds on'
-  adds the seconds). Set the clock with 'date -s' (commands/system.txt).
+* A program that turns interrupts off ('cli') and loops stops every task,
+  the clock and Alt+Tab, until it turns them back on.
+* While the disk is read or written, the other tasks wait; with the BIOS
+  disk driver (hardware.txt) that can take a moment.
+* Windows hold text cells only for now: gview and paint show their
+  character forms in a window, not real pixels.
+
+THE TEXT DESKTOP
+================
+
+'desktop -t' (and 'desktop' where no graphics mode can be set) starts the
+text desktop: a text-mode home screen with a grid of icons, a taskbar with
+a clock, and several programs open at once that you switch between with
+Alt+Tab. It has no windows: the task in front fills the screen. Where this
+page says "Opening files", "Tasks run at the same time" and "Closing tasks"
+the text desktop works the same. A PS/2 mouse also works on the home
+screen and the taskbar.
+
+Starting and leaving
+  desktop -t   starts it; the home screen appears
+  Ctrl-Q       (on the home screen) leaves it. If tasks are still open it
+               asks first, then closes them all.
+Leaving puts the shell's screen back as it was.
+
+The screen
+  other rows   the task in front: the home screen, a terminal, an editor
+               or a program
+  last row     the taskbar: Home and every open task with its number (the
+               one in front highlighted), then the date and time. With the
+               mouse, click Home or a task to switch to it.
+Every task has a screen of its own. A task that is not in front keeps
+writing to its own screen, and you see it when you switch to it. Under the
+text desktop, terminals and programs have one row less than the screen: 24
+in VGA text mode, more in larger modes ('display', commands/screen.txt).
+'display' and 'theme' work on the desktop too: everything is laid out and
+drawn again at once. Its colors are the 'desktop', 'desktop.*', 'icon.*',
+'taskbar*' and 'switcher*' items of 'theme'.
+
+The home screen
+It shows the folder /desktop as icons: first 'Terminal' (a new shell),
+'Files' (the whole disk, /) and 'Paint' (a blank canvas, images.txt), then
+the folders and the files in /desktop. Other folders open in the same grid,
+with '..' (the folder above) first. The box of an icon shows the file type:
+DIR TXT ASM VEX V SYS BOOT RAW IMG (a picture). The grid has as many
+columns as fit (5 on an 80-column screen, one per 16 columns) and as many
+rows as fit; more icons scroll.
+  arrows        choose an icon: Left/Right go through the icons in
+                reading order, Up/Down to the nearest icon above/below
+  Home / End    the first / last icon      PgUp / PgDn   a screenful
+  Enter         open it ("Opening files")
+  E             open the file in the editor, even a program or a picture
+                (a picture opens in the hex editor)
+  P             paint: open the chosen picture in paint, or a blank
+                canvas (on an icon that is no picture the message row
+                says so)
+  M             move the chosen icon (below)
+  A             arrange: put this folder's icons back in order
+  T             a new terminal, in the folder shown
+  R             read the folder again (after changes)
+  Backspace     the folder above (from / back to /desktop)
+  Esc           back to /desktop
+  Ctrl-Q        leave the desktop
+Errors (a folder that cannot be read, too many tasks, ...) show above the
+row of key reminders. Icons are moved as in the next part, and saved in
+/system/icons.cfg like those of the windowed desktop.
+
+The mouse on the text desktop
+With a PS/2 mouse (mouse.txt) the home screen, every folder grid and the
+taskbar can be used by pointing. A pointer shows once the mouse has been
+moved (a highlighted cell in VGA text mode, an arrow in graphics modes) and
+hides when you press a key. Each action has a key; the keys still work.
+  left click on an icon         chooses it, like the arrows; the message
+                                row reminds you of the double-click and
+                                the drag
+  left double-click on an icon  opens it, like Enter (two presses within
+                                400 ms)
+  press on an icon and move     picks the icon up, like M: it follows the
+  the pointer 4 pixels or more  pointer cell by cell; letting go puts it
+                                down, and saves the places; letting go
+                                outside the grid, or Esc, puts it back
+  click on empty space, the     nothing; the chosen icon stays chosen
+  header or the key reminders
+  left click on Home (taskbar)  goes to the home screen at /desktop, like
+                                Esc does, also from a folder grid, and when
+                                the home screen is already in front on a
+                                folder (it goes back to /desktop)
+  left click on a task (bar)    brings that task to the front, like
+                                Alt+Tab; the clock and the empty part of
+                                the bar do nothing
+  right and middle buttons      nothing
+The taskbar answers from every task, but a terminal, an editor or a picture
+viewer in front gets no clicks of its own: a click there does nothing.
+Paint is the other place that uses the mouse (images.txt).
+
+Moving icons
+Press M on an icon, then the arrow keys move it one cell at a time; an icon
+in the way swaps places with it. Enter (or M again) puts it down, Esc puts
+everything back. With the mouse: press on the icon and drag it; it is put
+down in the cell under the pointer when you let go. Icons can go anywhere
+in the grid, leaving gaps. Putting one down saves where every icon of that
+folder is, in /system/icons.cfg, so they stay there after a restart; new
+files appear in the first free cell. A puts the folder back in automatic
+order (and forgets its saved places). An icon saved in a column the screen
+is too narrow for is placed in a free cell until the screen is wide enough
+again.
+
+Switching: Alt+Tab
+On the PC keyboard, hold Alt and press Tab. A list of the tasks appears,
+the most recently used first, with the one you used before highlighted.
+Press Tab again (or the arrow keys) to move down the list, and let go of Alt
+to switch to the highlighted task. While the list shows, Enter switches at
+once and Esc cancels. A quick Alt+Tab switches back and forth between the
+last two tasks.
+  Alt+H         straight to the home screen
+With the mouse, a click on a task in the taskbar does the same as choosing
+it in this list. Tasks that draw pixels ('gview', 'paint') keep working
+with all this: in a graphics mode their picture is real pixels over the
+screen, and switching to another task leaves none of them behind. When you
+switch back they draw their picture again, and nothing you had done in them
+is lost.
+On a serial terminal Alt cannot be held: press Esc and then Tab, which
+switches at once to the task used before. Esc then h goes home. A terminal
+that sends Alt+key as Esc and the key makes Alt+Tab and Alt+H work too, if
+the computer running it lets them through. Esc on its own counts as the
+Escape key once nothing follows it for 50 ms.
+
+Terminals and files
+A terminal on the text desktop starts in the folder the home screen
+showed. A text file, picture or program opens in a new task that fills the
+screen ("Opening files"); quitting it closes the task. The taskbar entry of
+a terminal shows the command it runs, e.g. "1 clock" while the program
+clock runs in terminal 1. 'tasks', 'kill', 'start' and 'exit' work as above
+(commands/desktop.txt); 'start' on a folder is an error here.

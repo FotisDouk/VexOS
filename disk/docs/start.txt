@@ -5,9 +5,10 @@ What this is
 ------------
 A small 64-bit operating system for PCs. It has a command line, a file
 system on the disk it booted from, a full-screen editor, a built-in
-assembler for writing your own programs, and a text-mode desktop that runs
-several programs at once. It shows BMP pictures, but there is no mouse:
-everything is typed. The screen starts as 80 columns by 25 rows of text;
+assembler for writing your own programs, and a desktop with windows that
+runs several programs at once (a text-mode desktop too). It shows BMP
+pictures. Everything is typed; a PS/2 mouse also works on the desktop and
+in paint (mouse.txt). The screen starts as 80 columns by 25 rows of text;
 'display' switches to a high resolution (e.g. 1920x1080, ultrawide) with
 text of the size you choose, and 'theme' changes the colors
 (commands/screen.txt).
@@ -53,8 +54,10 @@ Things to try
                            a picture drawn with colored characters (Q
                            leaves); after 'display 1024x768', 'gview'
                            shows it in true color (commands/images.txt)
-  desktop                  the desktop: icons, a taskbar, several programs
-                           at once, Alt+Tab (Ctrl-Q leaves; desktop.txt)
+  desktop                  the desktop: windows, icons, a taskbar and a
+                           Start menu (Alt+S), Alt+T a new terminal,
+                           Alt+Tab; Ctrl-Q on the wallpaper leaves
+                           (desktop.txt; 'desktop -t' is the text desktop)
   clock                    a program that shows the time every second;
                            on the desktop it keeps running in the
                            background (Ctrl-C stops it)
@@ -67,7 +70,7 @@ Where things are
   /system/startup.v    if you create it: commands run at every boot
   /programs            example programs; programs here run by name from
                        any directory
-  /desktop             what the desktop's home screen shows
+  /desktop             what the desktop's icons show
   /docs                this manual
 
 Common mistakes

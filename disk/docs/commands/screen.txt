@@ -40,6 +40,12 @@ to keep it. Any other key, or no answer within 15 seconds, goes back to
 the mode before. So a mode the monitor cannot show (a black screen, "out
 of range") goes away by itself. In /system/startup.v use -f, as nobody
 answers there.
+On the windowed desktop (desktop.txt) 'display' asks no question: the
+desktop shows the new mode at once, with every window kept. There only
+graphics modes work ('display text' says "leave the desktop first"), the
+size must leave at least 400x300 pixels at 100% text size, and the
+memory the desktop needs there (about 8 bytes for each pixel plus 8 MiB)
+must be free, or it says "not enough memory for the desktop at WxH".
 
 Text size. At 100% every character is 8x16 pixels (the video BIOS's own
 font), at 200% 16x32, and so on. Other percentages work too (125, 150,
@@ -62,13 +68,14 @@ modes need video memory: 3840x2160 needs 32 MiB.
 What changes. Every terminal, editor and program gets the new number of
 rows and columns at once, and what they showed stays (if there are fewer
 rows, the oldest go). On the desktop, the home screen and the taskbar
-are laid out again. The picture viewers ('view' and 'gview', see
-commands/images.txt) draw their picture again, and 'gview' switches
-between real pixels and characters by itself when the mode changes between
-text and graphics. The pager (-p) fills the taller screen; programs can
-ask for the size with system call 14 (syscalls.txt). In a graphics mode
-the cursor is drawn by the system, and writing to 0xb8000 shows nothing
-(hardware.txt).
+are laid out again; on the windowed desktop every window is kept and laid
+out again, and windows that no longer fit are moved or made smaller. The
+picture viewers ('view' and 'gview', see commands/images.txt) draw their
+picture again, and 'gview' switches between real pixels and characters by
+itself when the mode changes between text and graphics. The pager (-p)
+fills the taller screen; programs can ask for the size with system call 14
+(syscalls.txt). In a graphics mode the cursor is drawn by the system, and
+writing to 0xb8000 shows nothing (hardware.txt).
 
 Saved. Unless -n is given, the mode is written to /system/display.cfg:
   mode 1920x1080
@@ -122,6 +129,9 @@ The colored things:
   taskbar.clock      the clock
   switcher           the Alt+Tab list
   switcher.selected  its highlighted entry
+Both desktops use the desktop, icon, taskbar and switcher items where they
+fit: the windowed desktop's wallpaper is the 'desktop' color, and its
+Alt+Tab cards use 'switcher'.
 The windowed desktop also uses:
   window             window frames, dialogs and their buttons
   window.active      the title bar of the window with the keyboard
@@ -153,7 +163,7 @@ graphics modes. A serial terminal shows its own colors.
 Options:
   clock              24h or 12h: the taskbar clock
   clock.seconds      on or off: the clock shows seconds
-  clock.date         on or off: the taskbar shows the date
+  clock.date         on or off: the taskbar shows the date (on at first)
   cursor             underline or block: the shape of the cursor
   accent             #rrggbb: the one accent colour of the windowed
                      desktop (the focus ring, the Start mark, the line

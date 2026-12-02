@@ -77,6 +77,22 @@ changes to it go to both. In graphics modes only the characters that
 changed are drawn again. Writing to 0xb8000 directly works in text mode,
 but is drawn over when the shown task changes (desktop.txt).
 
+Window surfaces. On the windowed desktop (desktop.txt) the framebuffer is
+no longer drawn into one cell at a time. Each window shows its task's
+screen, the same two-byte cell copy as above, made as large as the
+window's inside (always whole cells). The desktop draws the wallpaper,
+every visible window with its frame, the taskbar and the menus into a
+back buffer in RAM, 4 bytes for each pixel of the screen, and then copies
+only the rectangles that changed to the framebuffer, whatever the mode's
+pixel format is (15 to 32 bits per pixel). A whole frame is composed before
+any of it is copied, so a half-drawn window is never shown. The mouse
+pointer is put into the back buffer just for the copy and taken out again.
+The desktop's own text (titles, menus, the clock) is drawn in the UI font
+(credits.txt), the text in the windows with the 8x16 font. It needs a
+graphics mode and, besides the framebuffer, about 8 bytes of heap for each
+pixel of the screen plus 8 MiB (desktop.txt). Windows that are not shown
+keep their own screens, as the tasks of the text desktop do.
+
 Pixels. 'gview' and 'paint' (images.txt) draw real pixels in graphics
 modes, straight into the framebuffer, in the rectangle of the text rows
 above their status bar (the text area, so a framed mode keeps its
@@ -84,7 +100,8 @@ border). Each pixel is written in the mode's own format (15 to 32 bits
 per pixel). The text cells under such a picture are marked as not drawn,
 so the next repaint of the text (another task shown, a mode or theme
 change) draws them again. Pixels are never sent to the serial port, and
-in VGA text mode there are none.
+in VGA text mode there are none. On the windowed desktop they show their
+character forms in a window for now (desktop.txt).
 
 The keyboard
 ------------
@@ -95,8 +112,9 @@ arrows, Home, End, PgUp, PgDn, Insert, Delete, Shift, Ctrl, Caps Lock,
 Num Lock (on at boot: the number pad types digits; with it off, the pad
 keys are arrows, Home, ...). Ctrl + a letter gives a control key. Alt
 (left or right) + a key gives an Alt key; the desktop uses Alt+Tab and
-Alt+H. The F-keys and other keys are ignored. Keys are queued: typing
-ahead is kept, up to the queue size. Each task has its own queue; keys
+Alt+H and the other Alt keys listed in desktop.txt. The F-keys and other
+keys are ignored. Keys are queued: typing ahead is kept, up to the queue
+size. Each task has its own queue; keys
 go to the task in front.
 
 The mouse
@@ -133,9 +151,11 @@ What the terminal shows is the screen being shown: the editors and the
 desktop draw it with ANSI cursor codes, and colors are sent as ANSI
 color codes (light gray on black is the terminal's own default colors).
 Characters a terminal cannot show are sent as '?', the desktop's box
-lines as + - and |. Switching tasks on the desktop redraws the whole
+lines as + - and |. Switching tasks on the text desktop redraws the whole
 terminal; there all rows but the last scroll (an ANSI scroll region) and
-the last is the taskbar. In a larger screen mode the terminal gets the
+the last is the taskbar. On the windowed desktop the terminal shows the
+text of the window that has the keyboard, or two lines of help when no
+window has it (desktop.txt). In a larger screen mode the terminal gets the
 same, larger, grid: full-screen views need a terminal window at least
 that large. The theme's palette does not reach the terminal, which shows
 its own colors.

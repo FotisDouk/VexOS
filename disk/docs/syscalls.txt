@@ -65,8 +65,14 @@ address and a length.
    They come only from a PS/2 keyboard (or a USB keyboard the BIOS
    emulates as one), not from a serial terminal.
    Ctrl+C does not return: it stops the program. Keys are not echoed.
-   On the desktop, Alt+Tab and Alt+H switch tasks instead, and only the
-   task in front gets keys: a program in a task behind waits here.
+   On the text desktop, Alt+Tab and Alt+H switch tasks instead, and only
+   the task in front gets keys: a program in a task behind waits here.
+   On the windowed desktop only the window with the keyboard gets keys,
+   and these Alt keys belong to the desktop (desktop.txt) and never reach
+   a program: Alt+Tab, Alt+Shift+Tab, Alt+Space, Alt+ S T H Q M X F [ ],
+   and the ones kept for later: Alt+ V R J N D , . and 1 to 8. So do the
+   Win key, Ctrl+Esc, Ctrl+Shift+Esc, Alt+F4, F11 and Win with Tab, D, R
+   or an arrow. Every other Alt key reaches the program.
 
 3  read_line(buffer, size)
    Reads a line typed by the user, showing it as it is typed. Backspace

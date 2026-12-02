@@ -4,28 +4,39 @@ DESKTOP AND TASK COMMANDS
 The desktop itself is described in desktop.txt. 'start' and 'exit' are
 for terminals on the desktop; 'tasks' and 'kill' work anywhere.
 
-desktop                            home screen, taskbar and Alt+Tab
+desktop                       the desktop: windows, taskbar, Alt+Tab
 -------------------------------------------------------------------
-  desktop
-Starts the desktop (desktop.txt) and returns when you leave it with
-Ctrl-Q on the home screen. The shell's screen is put back afterwards.
-Typed in a terminal on the desktop it says "the desktop is already
+  desktop [-t]
+Starts the desktop (desktop.txt) and returns when you leave it: Ctrl-Q on
+the wallpaper or Start > Leave desktop (it asks first if windows are
+open). The shell's screen is put back afterwards.
+Without options it starts the windowed desktop, which needs a graphics
+mode. From text mode it switches to one by itself for this session (no
+question, nothing saved) and switches back when you leave. If no graphics
+mode can be set, or there is not enough memory, it prints one line saying
+why, followed by ": starting the text desktop", and starts the text
+desktop instead.
+  -t  --text        start the text desktop (no windows), even where the
+                    windowed one could run
+Typed in a terminal on a running desktop it says "the desktop is already
 running".
 
 start                                  open something in a new task
 -------------------------------------------------------------------
   start [-e] [file [args...]]
 On the desktop: opens the file in a task of its own and brings it to
-the front, like Enter on the home screen. Programs and scripts run with
-the arguments given, in this terminal's current directory. A name that
+the front, like Enter on an icon. Programs and scripts run with the
+arguments given, in this terminal's current directory. A name that
 is not a file is looked for the way the shell finds programs, so
 'start clock' runs /programs/clock.vex. Text files open in the text
 editor, binary types in the hex editor. Without a file it opens a new
-terminal in the current directory. Prints the new task's number.
+terminal in the current directory. Prints "started task N" with the new
+task's number.
 On the windowed desktop every task opens in a window of its own, and a
 folder opens in a Files window ('start /pictures'; desktop.txt); on the
 text desktop a folder is an error.
-Outside the desktop it says "the desktop is not running".
+Outside the desktop it says "the desktop is not running (start it with
+'desktop')".
   -e  --edit        open the file in the editor, even a program
 Options must come before the file.
 
@@ -34,15 +45,18 @@ tasks  (also: ps)                                    list the tasks
   tasks
 One line per task, for example:
       ID  STATE    MEMORY  NAME
-       0  ready    -       desktop
+       0  waiting  -       desktop
     *  1  running  -       tasks
        2  waiting  slot 1  clock
+    (* = in front; MEMORY = the program slot of a running program)
 ID is the task's number; 0 is the boot shell, called "desktop" while
-the desktop runs. STATE is one of: running (the task giving this list),
-ready (waiting for its turn on the processor), waiting (for a key or a
-timer), ended (being cleaned up). MEMORY is the program slot of a task
-that runs a program (programs.txt). '*' marks the task in front, which
-gets the keys. A terminal is listed under the command it is running.
+the desktop runs. On the windowed desktop every task but 0 has a window,
+and its title is the name shown here. STATE is one of: running (the task
+giving this list), ready (waiting for its turn on the processor), waiting
+(for a key or a timer), ended (being cleaned up). MEMORY is the program
+slot of a task that runs a program (programs.txt). '*' marks the task in
+front, which gets the keys. A terminal is listed under the command it is
+running, or "Terminal" while it waits at the prompt.
 
 kill                                                    close tasks
 -------------------------------------------------------------------

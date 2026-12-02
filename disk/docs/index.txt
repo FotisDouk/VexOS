@@ -17,15 +17,18 @@ Using the system
   commands/system.txt    peek poke in out sector disks mouse mem cpuinfo
                          uptime date shutdown halt
   commands/shell.txt     help print clear color history sleep
-  commands/desktop.txt   desktop start tasks kill exit
-  commands/screen.txt    display theme: resolutions, text size, colors
+  commands/desktop.txt   desktop (-t: the text desktop) start tasks kill exit
+  commands/screen.txt    display theme: resolutions, text size, colors,
+                         wallpaper and accent
   commands/images.txt    view gview paint: show and draw pictures (BMP)
-  desktop.txt            The desktop: home screen, moving icons, taskbar,
-                         Alt+Tab, several programs at once.
-  mouse.txt              The PS/2 mouse: the pointer, clicking and
-                         dragging on the desktop, paint's pan and wheel,
-                         the mouse command.
-  editor.txt             The text editor and the hex editor.
+  desktop.txt            The desktop: windows (move, resize, snap), icons,
+                         the Start menu, taskbar, Alt+Tab, the desktop's
+                         keys, serial; the text desktop in its own part.
+  mouse.txt              The PS/2 mouse: the pointer, windows and their
+                         edges, icons, paint's pan and wheel, the mouse
+                         command.
+  editor.txt             The text editor and the hex editor, in a window,
+                         and the untitled start from the Start menu.
   images.txt             Pictures: the BMP forms that can be read, limits,
                          how view and gview draw, paint (tools, palette,
                          zoom and pan, undo, saving, the mouse), on the
@@ -50,8 +53,8 @@ Writing programs
 How it works inside
   boot.txt               From power-on to the shell prompt.
   disk.txt               KFS, the disk format, byte by byte.
-  hardware.txt           Memory map, keyboard, mouse, screen, serial,
-                         clock, disks.
+  hardware.txt           Memory map, keyboard, mouse, screen (text, pixels,
+                         window surfaces), serial, clock, disks.
 
 About
   credits.txt            Who made the parts VexOS did not write, and

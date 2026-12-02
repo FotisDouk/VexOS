@@ -273,7 +273,10 @@ the home screen opens it on the chosen picture (on a blank canvas if the
 chosen icon is no picture). It keeps its picture, tool and undo steps
 under Alt+Tab, and draws again when it is shown; 'kill' or leaving the
 desktop closes it WITHOUT saving, like the editors. The mouse works on
-the desktop's home screen and in paint (mouse.txt).
+the desktop and in paint (mouse.txt).
+On the windowed desktop each of these is a window (desktop.txt): the
+viewer and paint show their character forms there for now, and closing
+the window is their own quit (Q or Ctrl-Q; paint asks if unsaved).
 
 On a serial terminal
 --------------------
