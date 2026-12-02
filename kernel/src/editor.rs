@@ -124,13 +124,15 @@ impl Editor {
 
     /// Runs until the user quits. Clears the screen afterwards.
     pub fn run(mut self) {
-        // In a window, its close button quits as Ctrl-Q does.
-        let _quit = crate::wm::quit_by_key();
+        // In a window, its close button quits as Ctrl-Q does, and leaving the desktop names it
+        // while it has unsaved changes.
+        let quit = crate::wm::quit_by_key();
         let saved = console::attr();
         console::set_attr(theme::attr(Item::Editor));
         console::clear();
         loop {
             self.render();
+            quit.set_unsaved(self.modified);
             // A new display mode or theme: draw everything again at once.
             let Some(key) = input::read_key_until(|| console::generation() != self.generation) else { continue };
             if !self.handle(key) {

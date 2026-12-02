@@ -1243,11 +1243,29 @@ impl Ui {
             PICTURES => open(Launch::Files(String::from("/pictures"))),
             MANUAL => open(Launch::TextEditor(Some(String::from("/docs/index.txt")))),
             LEAVE => super::request(super::Request::Leave),
-            RESTART => self.ask_mine(desk, Asked::Restart, "Restart the computer? (y/n)"),
-            SHUT_DOWN => self.ask_mine(desk, Asked::ShutDown, "Shut down the computer? (y/n)"),
+            RESTART => {
+                let text = self.leaving_question(desk, "Restart", String::from("Restart the computer? (y/n)"));
+                self.ask_mine(desk, Asked::Restart, text)
+            }
+            SHUT_DOWN => {
+                let text = self.leaving_question(desk, "Shut down", String::from("Shut down the computer? (y/n)"));
+                self.ask_mine(desk, Asked::ShutDown, text)
+            }
             _ => {}
         }
         Action::None
+    }
+
+    /// The question before leaving the desktop, Restart or Shut down (`go`): `plain`, or with
+    /// windows whose apps have unsaved changes, one that names them (`unsaved_question`). y
+    /// goes on (their tasks are closed, the changes lost), n changes nothing.
+    pub fn leaving_question(&self, desk: &Desk, go: &str, plain: String) -> String {
+        let titles = super::unsaved_titles(desk);
+        if titles.is_empty() {
+            return plain;
+        }
+        let s = scale(desk);
+        unsaved_question(&self.text(s, None), s, &titles, go)
     }
 
     fn program_pick(&mut self, desk: &mut Desk, i: usize) -> Action {
@@ -1259,9 +1277,9 @@ impl Ui {
         Action::None
     }
 
-    fn ask_mine(&mut self, desk: &mut Desk, what: Asked, text: &str) {
+    fn ask_mine(&mut self, desk: &mut Desk, what: Asked, text: String) {
         self.asked = Some(what);
-        self.ask(desk, String::from(text));
+        self.ask(desk, text);
         self.set_modal();
     }
 
@@ -1410,6 +1428,31 @@ pub fn clock_lines(t: &theme::Theme, now: crate::rtc::DateTime) -> Vec<String> {
         lines.push(format!("{:02}/{:02}/{}", now.day, now.month, now.year));
     }
     lines
+}
+
+/// The question before leaving (`go`: "Leave", "Restart" or "Shut down") when the windows
+/// titled `titles` (the most recently used first) have unsaved changes:
+/// `notes.txt has unsaved changes. Leave anyway? (y/n)`, or with more of them
+/// `notes.txt and 2 more have unsaved changes. Leave anyway? (y/n)`. A title too long for the
+/// whole question to fit the dialog's three lines is cut with `...` (characters dropped from
+/// its end until it fits).
+pub fn unsaved_question(text: &UiText, s: Scale, titles: &[String], go: &str) -> String {
+    let say = |name: &str| match titles.len() {
+        0 | 1 => format!("{name} has unsaved changes. {go} anyway? (y/n)"),
+        n => format!("{name} and {} more have unsaved changes. {go} anyway? (y/n)", n - 1),
+    };
+    let name = titles.first().map_or("", |t| t.as_str());
+    let whole = say(name);
+    if dialog::fits(text, s, whole.as_bytes()) {
+        return whole;
+    }
+    for (end, _) in name.char_indices().rev() {
+        let question = say(&format!("{}...", name[..end].trim_end()));
+        if dialog::fits(text, s, question.as_bytes()) {
+            return question;
+        }
+    }
+    say("...")
 }
 
 /// An error opening something goes to the manager's screen (what a serial terminal shows).

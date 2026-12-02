@@ -84,8 +84,9 @@ impl Paint {
     /// Runs until the user quits (Ctrl-Q) or the task is closed, then clears the screen like the
     /// editors. The mouse and its pointer belong to paint meanwhile.
     pub fn run(mut self) {
-        // In a window, its close button quits as Ctrl-Q does (asking about unsaved changes).
-        let _quit = crate::wm::quit_by_key();
+        // In a window, its close button quits as Ctrl-Q does (asking about unsaved changes),
+        // and leaving the desktop names it while it has unsaved changes.
+        let quit = crate::wm::quit_by_key();
         let grab = mouse::grab(mouse::Use::Pointer);
         let saved = console::attr();
         console::set_attr(theme::attr(Item::Editor));
@@ -101,6 +102,7 @@ impl Paint {
             // Recorded before drawing: a screen shown meanwhile is noticed at the next wait.
             let seen = (console::shows(), generation);
             self.draw(&grab);
+            quit.set_unsaved(self.is_modified());
             let key = input::read_key_until(|| {
                 console::shows() != seen.0 || console::generation() != seen.1 || pit::uptime_ms() >= blink_due
             });

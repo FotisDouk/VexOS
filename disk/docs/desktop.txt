@@ -22,6 +22,13 @@ Starting and leaving
                 leave? (y/n)"; y closes them all (as 'kill' does, see
                 "Closing tasks") and leaves, n changes nothing. With no
                 window open it leaves at once.
+Unsaved work: while a text editor, hex editor or paint window has changes
+that are not saved, the question names it instead, for example
+"notes.txt and 1 more have unsaved changes. Leave anyway? (y/n)" (the
+window used last first; a long name is cut with ...). y closes them all
+and the changes are lost; n goes back, so you can save them (Ctrl-S in
+each window) and leave again. Restart and Shut down in the Start menu ask
+the same way ("... Restart anyway? (y/n)").
 Leaving puts the shell's screen back as it was. To start in the desktop at
 every boot, put the line 'desktop' in /system/startup.v (shell.txt).
 Typed on a running desktop, 'desktop' says "the desktop is already
@@ -207,6 +214,8 @@ down.
   Leave desktop as Ctrl-Q above; it asks only if windows are open
   Restart       asks "Restart the computer? (y/n)", then does 'shutdown -r'
   Shut down     asks "Shut down the computer? (y/n)", then 'shutdown'
+                With unsaved work both name it instead, as leaving does
+                (see "Starting and leaving"); y loses the changes.
 Keys: the arrows move, Home and End jump, a letter goes to the next row
 that starts with it, Enter picks. Right or Enter on Programs opens its
 list, Left closes it. Esc, or a click outside the menu, closes it.

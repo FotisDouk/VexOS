@@ -72,7 +72,8 @@ pub enum Request {
     /// (columns, rows), sent right after spawning the task, its client gets that size instead
     /// of `DEFAULT_GRID` (also if the manager already opened the window at the default).
     Show(usize, Option<(usize, usize)>),
-    /// Leave the desktop (asks first if windows are open): the Start menu's entry.
+    /// Leave the desktop (asks first if windows are open, naming those with unsaved changes):
+    /// the Start menu's entry.
     Leave,
 }
 
@@ -162,15 +163,43 @@ pub fn quit_by_key() -> QuitByKey {
     QuitByKey { slot }
 }
 
+impl QuitByKey {
+    /// Says whether the app has unsaved changes now (call it whenever that may have changed,
+    /// e.g. before every wait for a key). While it has, leaving the desktop, Restart and Shut
+    /// down name its window in their question. An atomic: the manager reads it, no lock.
+    pub fn set_unsaved(&self, unsaved: bool) {
+        if let Some(flag) = UNSAVED.get(self.slot) {
+            flag.store(unsaved, Ordering::Release);
+        }
+    }
+}
+
 impl Drop for QuitByKey {
     fn drop(&mut self) {
         forget(self.slot);
     }
 }
 
+/// Per task: its app said it has unsaved changes (`QuitByKey::set_unsaved`).
+static UNSAVED: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
+
+/// Task `slot`'s app has unsaved changes.
+pub fn has_unsaved(slot: usize) -> bool {
+    UNSAVED.get(slot).is_some_and(|f| f.load(Ordering::Acquire))
+}
+
+/// The titles of the windows whose apps have unsaved changes, the most recently used first:
+/// what the questions before leaving name.
+pub fn unsaved_titles(desk: &Desk) -> Vec<String> {
+    desk.mru.iter().filter_map(|&id| desk.get(id)).filter(|w| has_unsaved(w.slot)).map(|w| w.title.clone()).collect()
+}
+
 /// Task `slot` has no window behaviour any more (it ended, or the slot is reused).
 pub fn forget(slot: usize) {
     if let Some(flag) = QUIT_BY_KEY.get(slot) {
+        flag.store(false, Ordering::Release);
+    }
+    if let Some(flag) = UNSAVED.get(slot) {
         flag.store(false, Ordering::Release);
     }
 }

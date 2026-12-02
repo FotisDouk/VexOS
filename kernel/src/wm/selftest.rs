@@ -534,6 +534,33 @@ pub fn controls() {
     assert_eq!(ui.hit(&desk, d.no.x + 2, d.no.y + 2), Some(Hit::No));
     ui.unask(&mut desk);
 
+    // Leaving with unsaved changes: the windows whose apps say so are named, the most
+    // recently used first; a long title is cut so the whole question fits (fallback 2 here:
+    // 34 characters a line, 3 lines).
+    let plain = || String::from("Close 2 windows and leave? (y/n)");
+    assert_eq!(ui.leaving_question(&desk, "Leave", plain()), plain(), "no unsaved changes: as before");
+    let me = crate::task::current();
+    let notes = desk.open(me, 100, "notes.txt", (80, 25));
+    let guard = super::quit_by_key();
+    guard.set_unsaved(true);
+    assert!(super::has_unsaved(me));
+    assert_eq!(super::unsaved_titles(&desk), ["notes.txt"]);
+    assert_eq!(ui.leaving_question(&desk, "Leave", plain()), "notes.txt has unsaved changes. Leave anyway? (y/n)");
+    guard.set_unsaved(false);
+    assert_eq!(ui.leaving_question(&desk, "Restart", plain()), plain(), "saved again");
+    guard.set_unsaved(true);
+    drop(guard);
+    assert!(!super::has_unsaved(me), "the app ended: nothing unsaved");
+    desk.remove(notes);
+    let fb = gfx::ui::UiText::fallback(None, gfx::ui::Scale::NORMAL);
+    let titles = |t: &[&str]| t.iter().map(|&s| String::from(s)).collect::<Vec<String>>();
+    let q = ui::unsaved_question(&fb, gfx::ui::Scale::NORMAL, &titles(&["notes.txt", "paint"]), "Leave");
+    assert_eq!(q, "notes.txt and 1 more have unsaved changes. Leave anyway? (y/n)");
+    let long = "x".repeat(47);
+    let q = ui::unsaved_question(&fb, gfx::ui::Scale::NORMAL, &titles(&[&long, "a", "b"]), "Shut down");
+    assert_eq!(q, alloc::format!("{}... and 2 more have unsaved changes. Shut down anyway? (y/n)", &long[..41]));
+    assert!(gfx::ui::dialog::fits(&fb, gfx::ui::Scale::NORMAL, q.as_bytes()));
+
     // Alt+Tab cards.
     ui.set_switcher(&mut desk, Some((vec![id], 0)));
     let card = ui.switcher_layout(&desk).unwrap().card(0).unwrap();
@@ -786,9 +813,30 @@ mod live {
         until(&mut wm, "the desktop focused", |wm| wm.desk.focused.is_none());
         ctrl(b'q');
         until(&mut wm, "the question", |wm| wm.ui.question.is_some());
+        assert_eq!(wm.ui.question.as_ref().unwrap().text, "Close 1 window and leave? (y/n)");
         type_text("n");
         until(&mut wm, "no question", |wm| wm.ui.question.is_none());
         assert!(!wm.quit);
+
+        // An editor with unsaved changes is named, in Leave and in Restart; n goes back.
+        let editor = crate::desktop::launch::launch(crate::desktop::launch::Launch::TextEditor(None)).ok().expect("an editor");
+        until(&mut wm, "the editor's window", |wm| wm.desk.windows.len() == 2 && task::foreground() == editor);
+        type_text("a");
+        until(&mut wm, "the editor's change", |_| super::super::has_unsaved(editor));
+        alt(b'h');
+        until(&mut wm, "the desktop focused", |wm| wm.desk.focused.is_none());
+        ctrl(b'q');
+        until(&mut wm, "the question", |wm| wm.ui.question.is_some());
+        assert_eq!(wm.ui.question.as_ref().unwrap().text, "Untitled has unsaved changes. Leave anyway? (y/n)");
+        type_text("n");
+        until(&mut wm, "no question", |wm| wm.ui.question.is_none());
+        assert!(!wm.quit && task::is_alive(editor), "n keeps the editor and its changes");
+        wm.ui.start_pick(&mut wm.desk, super::super::ui::RESTART);
+        assert_eq!(wm.ui.question.as_ref().unwrap().text, "Untitled has unsaved changes. Restart anyway? (y/n)");
+        type_text("n");
+        until(&mut wm, "no question", |wm| wm.ui.question.is_none());
+
+        // y leaves: the editor's task is closed, its changes dropped.
         ctrl(b'q');
         until(&mut wm, "the question", |wm| wm.ui.question.is_some());
         type_text("y");

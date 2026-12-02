@@ -457,6 +457,13 @@ fn question_dialog_and_desktop_icons() {
     assert_eq!(lines[0], (0, 33), "fits on one line");
     let lines = dialog::wrap(&t, b"one two three four five six seven eight nine ten eleven twelve", 120);
     assert!(lines[1].1 > lines[1].0 && lines[0].1 <= lines[1].0, "{lines:?}");
+    // fits: all of it in three lines, in the UI font and in fallback 2 (8 u a character)
+    let fb = UiText::fallback(None, Scale::NORMAL);
+    let q = b"notes.txt and 1 more have unsaved changes. Leave anyway? (y/n)";
+    assert!(dialog::fits(&t, Scale::NORMAL, q) && dialog::fits(&fb, Scale::NORMAL, q));
+    let long = [b'x'; 120];
+    assert!(dialog::fits(&fb, Scale::NORMAL, &long[..102]) && !dialog::fits(&fb, Scale::NORMAL, &long[..103]), "3 x 34");
+    assert!(dialog::fits(&t, Scale::new(200), q), "the same at 200%");
 
     assert_eq!(deskicon::grid(r(0, 0, 1024, 728), Scale::NORMAL), (10, 7));
     assert_eq!(deskicon::grid(r(0, 0, 800, 560), Scale::NORMAL), (8, 5));

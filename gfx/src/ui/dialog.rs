@@ -84,6 +84,12 @@ pub fn wrap(text: &UiText, msg: &[u8], max: i32) -> [(usize, usize); LINES] {
     lines
 }
 
+/// Whether all of `msg` shows in the dialog's three lines (the last one is not cut).
+pub fn fits(text: &UiText, s: Scale, msg: &[u8]) -> bool {
+    let max = s.px(TEXT_W);
+    wrap(text, msg, max).iter().all(|&(a, b)| text.width(Weight::Regular, &msg[a..b]) <= max)
+}
+
 /// Draws the dialog: `title` in the title bar, `msg` wrapped, and the focus on Yes or No.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, l: &Layout, title: &[u8], msg: &[u8], focus_yes: bool, close: Button) {

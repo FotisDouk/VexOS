@@ -416,8 +416,10 @@ impl Manager {
             return;
         }
         let s = if n == 1 { "" } else { "s" };
+        // Windows with unsaved changes are named: y closes them anyway, n goes back to save.
+        let text = self.ui.leaving_question(&self.desk, "Leave", format!("Close {n} window{s} and leave? (y/n)"));
         self.asking = Some(Asking::Leave);
-        self.ui.ask(&mut self.desk, format!("Close {n} window{s} and leave? (y/n)"));
+        self.ui.ask(&mut self.desk, text);
         super::set_modal(true);
     }
 
