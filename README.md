@@ -20,7 +20,7 @@ cargo xtask build    # only build the image
 
 On Windows, `build.bat` does the same (`build.bat`, `build.bat test`, ...).
 
-`cargo xtask test` builds a separate image, `build/os-test.img`, which exits QEMU with a pass/fail code when the kernel's self-tests finish. Use `build/os.img` for everything else.
+`cargo xtask test` builds a separate image, `build/os-test.img`, which exits QEMU with a pass/fail code when the kernel's self-tests finish. It boots it twice: fresh, and with the saved settings in `xtask/saved/` (`build/os-test-saved.img`). Use `build/os.img` for everything else.
 
 ## Running on a real PC
 

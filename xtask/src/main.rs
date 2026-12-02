@@ -38,7 +38,11 @@ fn main() -> ExitCode {
     let result = match cmd {
         "build" => build(Kind::Normal, fresh).map(|_| ()),
         "run" => build(Kind::Normal, fresh).and_then(|image| run(&image, rest)),
-        "test" => host_tests().and_then(|_| build(Kind::Test, true)).and_then(|image| test(&image, rest)),
+        "test" => host_tests().and_then(|_| build(Kind::Test, true)).and_then(|image| {
+            let saved = saved_image(&image)?;
+            test(&image, rest, "serial.log", "Boot test", true)?;
+            test(&saved, rest, "serial-saved.log", "Boot test with saved settings", false)
+        }),
         _ => {
             eprintln!("usage: cargo xtask <build | run [qemu args] | test [qemu args]> [--fresh]");
             eprintln!("  --fresh: reformat build/os.img instead of keeping the files saved on it");
@@ -201,6 +205,50 @@ fn copy_tree(disk: &mut Disk, dir: &Path, dest: &str) -> Result {
     Ok(())
 }
 
+/// Settings a user may have saved, laid out like `disk/`: a theme other than the default (amber,
+/// whose taskbar is as black as the desktop, with a wallpaper), a display mode, moved icons, a clock
+/// offset and a file of their own on the desktop. The second test boot runs with them, because
+/// the boot reads them and they once stopped every boot (only fresh images were tested).
+const SAVED_DIR: &str = "xtask/saved";
+
+/// `build/os-test-saved.img`: the fresh test image with `SAVED_DIR` written over it.
+fn saved_image(image: &Path) -> Result<PathBuf> {
+    let data = fs::read(image).map_err(|e| format!("reading {}: {e}", image.display()))?;
+    let mut disk = kfs::Fs::mount(kfs::MemDisk { data }).map_err(fs_err("mounting the test image"))?;
+    let mut written = Vec::new();
+    overlay(&mut disk, &root().join(SAVED_DIR), "/", &mut written)?;
+    let path = build_dir().join("os-test-saved.img");
+    fs::write(&path, &disk.into_device().data).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    println!("Built {} (the test image plus {})", path.display(), written.join(", "));
+    Ok(path)
+}
+
+/// Writes every file under `dir` to `dest` on the disk, replacing what is there. They are text
+/// files, which the system writes with LF line ends (a Windows checkout may have made them CRLF).
+fn overlay(disk: &mut Disk, dir: &Path, dest: &str, written: &mut Vec<String>) -> Result {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| format!("reading {}: {e}", dir.display()))?
+        .flatten()
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = kfs::resolve(dest, &entry.file_name().to_string_lossy());
+        if entry.path().is_dir() {
+            match disk.mkdir(&path) {
+                Ok(()) | Err(kfs::Error::AlreadyExists) => {}
+                Err(e) => return Err(format!("creating {path}: {e}")),
+            }
+            overlay(disk, &entry.path(), &path, written)?;
+        } else {
+            let mut data = fs::read(entry.path()).map_err(|e| format!("reading {}: {e}", entry.path().display()))?;
+            data.retain(|&b| b != b'\r');
+            disk.write(&path, &data).map_err(fs_err(&path))?;
+            written.push(path);
+        }
+    }
+    Ok(())
+}
+
 fn assemble(nasm: &Path, name: &str, defines: &[String]) -> Result<Vec<u8>> {
     let src_dir = root().join("Bootloader");
     let output = build_dir().join(format!("{name}.bin"));
@@ -294,12 +342,14 @@ fn run(image: &Path, extra: &[String]) -> Result {
     run_checked(&mut cmd, "qemu")
 }
 
-fn test(image: &Path, extra: &[String]) -> Result {
-    let log = build_dir().join("serial.log");
-    let _ = fs::remove_file(&log);
+/// Boots `image` headless and judges the run by QEMU's exit status. The serial output goes to
+/// `build/<log>`; it is printed always if `show_log`, else only when the boot fails.
+fn test(image: &Path, extra: &[String], log: &str, what: &str, show_log: bool) -> Result {
+    let log_path = build_dir().join(log);
+    let _ = fs::remove_file(&log_path);
 
     let mut cmd = qemu_command(image, extra)?;
-    cmd.args(["-device", DEBUG_EXIT_DEVICE, "-display", "none", "-serial", "file:serial.log"])
+    cmd.args(["-device", DEBUG_EXIT_DEVICE, "-display", "none", "-serial", &format!("file:{log}")])
         .stdout(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("starting qemu: {e}"))?;
 
@@ -317,18 +367,21 @@ fn test(image: &Path, extra: &[String]) -> Result {
     };
     stop(&mut child);
 
-    println!("----- serial output -----");
-    print!("{}", fs::read_to_string(&log).unwrap_or_default());
-    println!("-------------------------");
-    let status = status?;
+    let passed = matches!(status, Ok(s) if s.code() == Some(EXIT_SUCCESS));
+    if show_log || !passed {
+        println!("----- serial output ({what}) -----");
+        print!("{}", fs::read_to_string(&log_path).unwrap_or_default());
+        println!("-------------------------");
+    }
+    let status = status.map_err(|e| format!("{what}: {e}"))?;
     match status.code() {
         Some(EXIT_SUCCESS) => {
-            println!("Boot test passed in {:.1}s", start.elapsed().as_secs_f32());
+            println!("{what} passed in {:.1}s (serial output in {})", start.elapsed().as_secs_f32(), log_path.display());
             Ok(())
         }
-        Some(EXIT_FAILED) => Err("the kernel reported a failure (see the serial output above)".into()),
+        Some(EXIT_FAILED) => Err(format!("{what}: the kernel reported a failure (see the serial output above)")),
         _ => Err(format!(
-            "QEMU exited unexpectedly ({status}); with -no-reboot this usually means a triple fault"
+            "{what}: QEMU exited unexpectedly ({status}); with -no-reboot this usually means a triple fault"
         )),
     }
 }

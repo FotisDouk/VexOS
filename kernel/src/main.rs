@@ -156,8 +156,11 @@ extern "C" fn kernel_main(boot_info: *const BootInfo) -> ! {
     finish()
 }
 
+/// The test build stops where the shell would start: the saved display mode is still set, so a
+/// test image with one (`cargo xtask test`'s saved-settings boot) tests that part of the boot too.
 #[cfg(feature = "qemu-test")]
 fn finish() -> ! {
+    start_display();
     println!("Boot complete");
     qemu::exit(qemu::QemuExit::Success)
 }
@@ -170,7 +173,6 @@ fn finish() -> ! {
 }
 
 /// Switches to the display mode saved with `display`, unless Shift was held at start-up.
-#[cfg(not(feature = "qemu-test"))]
 fn start_display() {
     match display::saved() {
         None => {}

@@ -1,10 +1,11 @@
-//! Boot self-tests of the windowed desktop. The pure ones (geometry, hit tests, focus, keys,
-//! composing into a heap buffer) run on every boot; `live` starts the real desktop and drives
-//! it with injected keys and mouse packets (QEMU only: it switches the display mode).
+//! Self-tests of the windowed desktop, run in the test build (`selftest::test_only`): the pure
+//! ones (geometry, hit tests, focus, keys, composing into a heap buffer), and `live`, which starts
+//! the real desktop and drives it with injected keys and mouse packets.
 //!
-//! The ones that run on every boot draw with [`Ui::fixed`] (the default theme, the built-in
-//! icons, no wallpaper picture): they must pass whatever looks, icons and wallpaper the user
-//! saved, since the theme is loaded before them.
+//! `cargo xtask test` also boots with saved settings (amber, a wallpaper, moved icons; see
+//! `xtask/saved/`), and the theme is loaded before the checks. So the pure ones draw with
+//! [`Ui::fixed`] (the default theme, the built-in icons, no wallpaper picture), and `live`
+//! compares with what the user's theme really draws.
 
 use super::compose::{Cells, Compositor, Painter};
 use super::geom::{self, Metrics, Part, Placement, BOTTOM, LEFT, RIGHT, TOP};
@@ -664,7 +665,7 @@ pub fn wallpaper() {
     let big = bmp::probe(&header).map_err(Error::Bmp).err().expect("too large");
     assert_eq!(problem("/big.bmp", &big), "/big.bmp: 5000x3000 is too large (at most 4096x4096); the desktop is black");
 
-    // a path that is not there (read only: fine on real PCs too)
+    // a path that is not there
     let missing = check("/no such folder/sunset.bmp").err().expect("missing");
     assert_eq!(missing, Error::NotFound);
     assert_eq!(problem("/no such folder/sunset.bmp", &missing), "/no such folder/sunset.bmp: not found; the desktop is black");
@@ -884,6 +885,11 @@ mod live {
         use crate::picture::Error;
         let before = crate::theme::current();
         let mut t = before;
+        // From no wallpaper: the manager frees the screen-sized copy of a user's wallpaper when
+        // the setting changes, which would make room for the new one.
+        t.set("wallpaper", &["none"]).unwrap();
+        crate::theme::apply(t);
+        until(wm, "no wallpaper", |_| result(t.wallpaper, t.wallpaper_mode).is_some());
         t.set("wallpaper", &["/pictures/colors.bmp"]).unwrap();
         t.set("wallpaper.mode", &["tile"]).unwrap();
         let taken = ballast(screen);
@@ -927,11 +933,16 @@ mod live {
         for (x, y) in [(5, 5), (w / 2, h / 2), (w - 1, h - 1), (w / 2, h - 20)] {
             assert_eq!(display::desk_pixel(x, y), wm.back_pixel(x, y), "framebuffer at {x},{y}");
         }
-        // (in the theme's own colours: amber's taskbar is as black as the desktop)
-        let look = crate::theme::current().look();
+        // (in the theme's own colours: amber's taskbar is as black as the desktop; and the user's
+        // wallpaper, if there is one)
+        let theme = crate::theme::current();
+        let look = theme.look();
         let black = look.black;
         assert_eq!(display::desk_pixel(w / 2, h - 20), Some(look.taskbar.bg), "the taskbar's face");
-        assert_eq!(display::desk_pixel(w / 2, h / 2), Some(black), "the desktop is black (D-019)");
+        assert_eq!(display::desk_pixel(w / 2, h / 2), wallpaper_at(&wm, w / 2, h / 2), "the desktop's background");
+        if theme.wallpaper.path().is_none() {
+            assert_eq!(display::desk_pixel(w / 2, h / 2), Some(black), "the desktop is black (D-019)");
+        }
 
         // A picture as wallpaper, tiled: the screen shows its pixels; a bad path is black.
         let theme_before = crate::theme::current();
