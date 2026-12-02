@@ -1,5 +1,5 @@
 //! The windowed desktop's chrome, drawn as pure functions over a [`Canvas`]: window frames and
-//! title bars, the taskbar, the Start menu, icons and glyphs, the default wallpaper, and the text
+//! title bars, the taskbar, the Start menu, icons and glyphs, the wallpaper's modes, and the text
 //! in the UI font. The measures and colours are the design's (`desktop-remake-layouts.md`); the
 //! kernel lays out windows and calls these, and the host tests check them pixel by pixel.
 //!

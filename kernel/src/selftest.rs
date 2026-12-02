@@ -105,6 +105,7 @@ pub fn run() {
     check("composing windows", crate::wm::selftest::compose);
     check("the desktop's controls", crate::wm::selftest::controls);
     check("the desktop's controls compose cleanly", crate::wm::selftest::controls_compose);
+    check("the wallpaper picture", crate::wm::selftest::wallpaper);
     #[cfg(feature = "qemu-test")]
     check("the windowed desktop", crate::wm::selftest::live_desktop);
     check("opening apps (outside the desktop)", crate::desktop::selftest::launching);
@@ -789,11 +790,14 @@ fn theme_settings() {
         ("cursor", "block"),
         ("Taskbar", "white"),
         ("accent", "#c04000"),
-        ("wallpaper", "none"),
+        ("wallpaper", "default"),
+        ("wallpaper", "/pictures/wallpapers/sea.bmp"),
+        ("wallpaper.mode", "Tile"),
         ("menu.dim", "darkgray"),
     ] {
         t.set(name, &[value]).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
+    let long = "/x".repeat(101);
     for (name, value) in [
         ("nothing", &["x"][..]),
         ("shell", &["purple"]),
@@ -803,11 +807,21 @@ fn theme_settings() {
         ("clock", &["13h"]),
         ("cursor", &[]),
         ("accent", &["blue"]),
-        ("wallpaper", &["/pictures/x.bmp"]),
+        ("wallpaper", &["pictures/x.bmp"]),
+        ("wallpaper", &[long.as_str()]),
+        ("wallpaper.mode", &["stretch"]),
         ("window.border", &["derived"]),
     ] {
         assert!(t.set(name, value).is_err(), "{name} {value:?} accepted");
     }
+    assert_eq!(t.value("wallpaper").as_deref(), Some("/pictures/wallpapers/sea.bmp"));
+    assert_eq!(t.value("wallpaper.mode").as_deref(), Some("tile"));
+    let mut spaced = Theme::CLASSIC;
+    spaced.set("wallpaper", &["/my", "pictures/a.bmp"]).unwrap();
+    assert_eq!(spaced.wallpaper.path(), Some("/my pictures/a.bmp"), "a path with a space");
+    assert_eq!(Theme::parse(&spaced.to_config()).0, spaced, "and back through theme.cfg");
+    spaced.set("wallpaper", &["default"]).unwrap();
+    assert_eq!(spaced.wallpaper, theme::Wallpaper::None, "old files' default is black");
     let (back, errors) = Theme::parse(&t.to_config());
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(back, t, "theme.cfg round trip");
@@ -826,6 +840,7 @@ fn theme_settings() {
         let design = gfx::ui::preset::Preset::ALL.into_iter().find(|p| p.name() == *name).expect("a design preset");
         assert_eq!(preset.look(), design.look(), "{name}: the chrome is the design's");
         assert!(preset.is_derived(Item::MenuDim) && preset.is_derived(Item::ContentDim), "{name}: dims derived");
+        assert_eq!((preset.wallpaper, preset.wallpaper_mode), (theme::Wallpaper::None, theme::WallpaperMode::Fill), "{name}: black (D-019)");
     }
     assert_eq!(theme::preset("classic"), Some(Theme::CLASSIC), "Theme::CLASSIC is the classic preset");
     assert!(theme::preset("dark") != Some(Theme::CLASSIC));

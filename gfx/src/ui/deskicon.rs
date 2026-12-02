@@ -3,9 +3,14 @@
 //! label of up to two lines of 88 u in the UI font. The chosen icon's label sits on a strip in
 //! `desktop.selected`, and a 1 u `desktop.frame` box surrounds its cell; while the icons have the
 //! keyboard the strip gets the focus ring.
+//!
+//! The wallpaper is black or a picture (D-019), so labels and the frame are judged against black:
+//! a `desktop` colour under 4.5:1 there (the light preset's black text) becomes the palette's
+//! white, and an unselected label has a 1 u hard shadow in black, which keeps it readable on a
+//! bright picture and does not show on black.
 
 use super::art::Icon;
-use super::{at, centre, edges, focus_ring, Look, Scale, UiText, Weight};
+use super::{at, centre, contrast, edges, focus_ring, Look, Scale, UiText, Weight};
 use crate::canvas::Canvas;
 use crate::rect::Rect;
 
@@ -66,6 +71,25 @@ pub fn split_label(text: &UiText, s: Scale, label: &[u8]) -> (usize, usize) {
     (first_end, end)
 }
 
+/// `rgb`, or the palette's white if `rgb` is under 4.5:1 on the palette's black.
+fn on_black(look: &Look, rgb: u32) -> u32 {
+    if contrast(rgb, look.black) >= 450 {
+        rgb
+    } else {
+        look.white
+    }
+}
+
+/// The colour of an unselected icon's label.
+pub fn label_color(look: &Look) -> u32 {
+    on_black(look, look.desktop.fg)
+}
+
+/// The colour of the chosen icon's 1 u frame.
+pub fn frame_color(look: &Look) -> u32 {
+    on_black(look, look.desktop_frame)
+}
+
 /// How an icon is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct State {
@@ -87,7 +111,8 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, r: Rect, icon:
     let lines: [&[u8]; 2] = [&label[..end1], &label[start2..]];
     let line = s.px(16);
     let max = s.px(LABEL);
-    let (fg, strip) = if st.selected { (look.desktop_selected.fg, Some(look.desktop_selected.bg)) } else { (look.desktop.fg, None) };
+    let (fg, strip) = if st.selected { (look.desktop_selected.fg, Some(look.desktop_selected.bg)) } else { (label_color(look), None) };
+    let drop = s.px(1);
     let mut strips = Rect::EMPTY;
     for (k, l) in lines.iter().enumerate() {
         if l.is_empty() {
@@ -100,12 +125,14 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, r: Rect, icon:
             let band = edges(x as i64 - s.px(4) as i64, top as i64, x as i64 + fit.width as i64 + s.px(4) as i64, top as i64 + line as i64);
             c.fill_rect(band, bg);
             strips = if strips.is_empty() { band } else { strips.union(&band) };
+        } else {
+            text.draw_fit(c, Weight::Regular, at(x, drop), at(top, drop), max, l, look.black);
         }
         text.draw_fit(c, Weight::Regular, x, top, max, l, fg);
     }
     if st.selected {
         let inner = s.rect(r.x, r.y, 8, 8, CELL - 16, CELL - 16);
-        c.rect_outline(inner, s.px(1), look.desktop_frame);
+        c.rect_outline(inner, s.px(1), frame_color(look));
         if st.focused && !strips.is_empty() {
             let d = s.px(2) as i64;
             focus_ring(c, look, s, edges(strips.x as i64 - d, strips.y as i64 - d, strips.right() + d, strips.bottom() + d));

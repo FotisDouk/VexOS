@@ -12,6 +12,7 @@
 use crate::display::{self, CursorShape};
 use gfx::ui::preset::{Items, Preset};
 use gfx::ui::IconColor;
+pub use gfx::ui::wallpaper::Mode as WallpaperMode;
 use crate::fs;
 use crate::sync::SpinLock;
 use crate::vga::{self, Color};
@@ -147,7 +148,8 @@ pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("clock.date", "on off", "the taskbar shows the date"),
     ("cursor", "underline block", "the shape of the cursor"),
     ("accent", "#rrggbb", "the one accent colour (focus ring, Start mark)"),
-    ("wallpaper", "default none", "the windowed desktop's wallpaper"),
+    ("wallpaper", "none <file.bmp>", "the windowed desktop's picture (none: black)"),
+    ("wallpaper.mode", "fill fit center tile", "how the picture covers the screen"),
 ];
 
 /// The own byte of a text-colour-only item that follows its base (`content.dim`, `menu.dim`):
@@ -157,13 +159,36 @@ const DERIVED: u8 = 0xF0;
 /// Items that may be `derived`.
 const DERIVABLE: [Item; 2] = [Item::ContentDim, Item::MenuDim];
 
-/// What the windowed desktop shows behind everything.
+/// The longest wallpaper path `theme` keeps (the shell's lines are at most 256 characters).
+pub const WALLPAPER_PATH_MAX: usize = 200;
+
+/// What the windowed desktop shows behind everything (D-019).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Wallpaper {
-    /// The built-in picture: dots and a large V on the `desktop` background.
-    Default,
-    /// Only the `desktop` background colour.
+    /// Plain black (the palette's black): the default in every preset.
     None,
+    /// A picture: its absolute path (kept inline so a `Theme` stays `Copy`).
+    Picture { len: u8, path: [u8; WALLPAPER_PATH_MAX] },
+}
+
+impl Wallpaper {
+    /// The picture at `path` (absolute, at most `WALLPAPER_PATH_MAX` bytes).
+    pub fn picture(path: &str) -> Option<Wallpaper> {
+        if path.is_empty() || path.len() > WALLPAPER_PATH_MAX {
+            return None;
+        }
+        let mut bytes = [0u8; WALLPAPER_PATH_MAX];
+        bytes[..path.len()].copy_from_slice(path.as_bytes());
+        Some(Wallpaper::Picture { len: path.len() as u8, path: bytes })
+    }
+
+    /// The picture's path, if there is one.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Wallpaper::None => None,
+            Wallpaper::Picture { len, path } => core::str::from_utf8(&path[..*len as usize]).ok(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,11 +203,13 @@ pub struct Theme {
     /// The accent colour as red, green and blue.
     pub accent: [u8; 3],
     pub wallpaper: Wallpaper,
+    pub wallpaper_mode: WallpaperMode,
 }
 
 impl Theme {
-    /// The default looks (D-012): a teal desktop, light grey chrome, navy title bars, light gray
-    /// text on black in terminals. The same as `preset("classic")` (a self-test checks).
+    /// The default looks (D-012, D-019): a black windowed desktop, light grey chrome, navy title
+    /// bars, light gray text on black in terminals, a teal text desktop. The same as
+    /// `preset("classic")` (a self-test checks).
     pub const CLASSIC: Theme = Theme {
         colors: [
             vga::attr(LightGray, Black),
@@ -236,7 +263,8 @@ impl Theme {
         clock_date: true,
         cursor: CursorShape::Underline,
         accent: [0x3A, 0x78, 0xE0],
-        wallpaper: Wallpaper::Default,
+        wallpaper: Wallpaper::None,
+        wallpaper_mode: WallpaperMode::Fill,
     };
 
     /// The full color byte of `item` (foreground-only items get their base's background).
@@ -400,14 +428,24 @@ impl Theme {
             ("accent", [word]) => {
                 self.accent = parse_rgb(word).ok_or_else(|| format!("accent: not a color value: {word} (use #rrggbb)"))?
             }
-            ("wallpaper", [word]) => {
-                self.wallpaper = match word.to_ascii_lowercase().as_str() {
-                    "default" => Wallpaper::Default,
-                    "none" => Wallpaper::None,
-                    _ => return Err(String::from("wallpaper: say default or none")),
-                }
+            // `default` is what older theme.cfg files say: black now, as `none`
+            ("wallpaper", [word]) if word.eq_ignore_ascii_case("none") || word.eq_ignore_ascii_case("default") => {
+                self.wallpaper = Wallpaper::None
             }
-            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper", _) => {
+            ("wallpaper", [_, ..]) => {
+                // a path may hold spaces: the words are joined again
+                let path = value.join(" ");
+                if !path.starts_with('/') {
+                    return Err(String::from("wallpaper: give none or a picture's full path, e.g. /pictures/wallpapers/sunset.bmp"));
+                }
+                self.wallpaper = Wallpaper::picture(&path)
+                    .ok_or_else(|| format!("wallpaper: the path is longer than {WALLPAPER_PATH_MAX} characters"))?;
+            }
+            ("wallpaper.mode", [word]) => {
+                self.wallpaper_mode = WallpaperMode::from_name(word)
+                    .ok_or_else(|| String::from("wallpaper.mode: say fill, fit, center or tile"))?
+            }
+            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper" | "wallpaper.mode", _) => {
                 return Err(format!("{name}: give one value"))
             }
             _ => return Err(format!("unknown setting: {name} (see 'theme')")),
@@ -440,7 +478,8 @@ impl Theme {
                 let [r, g, b] = self.accent;
                 format!("#{r:02x}{g:02x}{b:02x}")
             }
-            "wallpaper" => String::from(if self.wallpaper == Wallpaper::None { "none" } else { "default" }),
+            "wallpaper" => String::from(self.wallpaper.path().unwrap_or("none")),
+            "wallpaper.mode" => String::from(self.wallpaper_mode.name()),
             _ => return None,
         })
     }

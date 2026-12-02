@@ -578,6 +578,72 @@ pub fn controls() {
     assert_eq!(ui::clock_lines(&t, now), ["2:05:09 PM"]);
 }
 
+/// The wallpaper picture (D-019): the four modes' maths, a picture placed at screen size, a
+/// picture too big for the memory left, and a path that is not there (the desktop stays black).
+pub fn wallpaper() {
+    use super::wallpaper::{check, problem, scale};
+    use crate::picture::Error;
+    use crate::theme::WallpaperMode as Mode;
+    use gfx::ui::wallpaper::place;
+    let r = Rect::new;
+    assert_eq!(place(Mode::Fill, 1280, 720, 1024, 768), r(-171, 0, 1365, 768), "fill: covers, cut at the sides");
+    assert_eq!(place(Mode::Fit, 1280, 720, 1024, 768), r(0, 96, 1024, 576), "fit: bars above and below");
+    assert_eq!(place(Mode::Center, 1280, 720, 1024, 768), r(-128, 24, 1280, 720));
+    assert_eq!(place(Mode::Tile, 64, 40, 1920, 1080), r(0, 0, 64, 40));
+    assert_eq!(place(Mode::Fill, 1280, 720, 1920, 1080), r(0, 0, 1920, 1080), "16:9 on 16:9 just grows");
+    assert_eq!(place(Mode::Fit, 640, 480, 1920, 1080), r(240, 0, 1440, 1080));
+
+    // a 4x2 picture, red on the left, blue on the right, on an 8x8 screen
+    let (red, blue, black) = (0xFF0000, 0x0000FF, 0x000000);
+    let img = bmp::Image { width: 4, height: 2, pixels: alloc::vec![red, red, blue, blue, red, red, blue, blue] };
+    let all = |_: usize| true;
+    let at = |p: &super::wallpaper::Prepared, x: usize, y: usize| p.pixels[y * p.width + x];
+    let fit = scale(&img, Mode::Fit, 8, 8, black, all).expect("fit");
+    assert_eq!((fit.width, fit.height, fit.pixels.len()), (8, 8, 64));
+    assert_eq!([at(&fit, 0, 0), at(&fit, 0, 3), at(&fit, 7, 4), at(&fit, 0, 7)], [black, red, blue, black]);
+    let fill = scale(&img, Mode::Fill, 8, 8, black, all).expect("fill");
+    assert!(fill.pixels.iter().all(|&p| p != black) && at(&fill, 0, 0) == red && at(&fill, 7, 7) == blue);
+    let centre = scale(&img, Mode::Center, 8, 8, black, all).expect("center");
+    assert_eq!([at(&centre, 2, 3), at(&centre, 5, 4), at(&centre, 1, 1)], [red, blue, black]);
+    let tile = scale(&img, Mode::Tile, 8, 8, black, all).expect("tile");
+    assert_eq!([at(&tile, 4, 2), at(&tile, 7, 7)], [red, blue]);
+
+    // too big for the memory left: refused before anything is allocated
+    let little = |bytes: usize| bytes <= 1 << 20;
+    let e = scale(&img, Mode::Fill, 1920, 1080, black, little).err().expect("refused");
+    assert_eq!(e, Error::Memory(1920 * 1080 * 4));
+    assert_eq!(alloc::format!("{e}"), "not enough memory (needs 8100 KiB in one piece)");
+    // a picture too big to read at all: bmp refuses its header
+    let mut header = [0u8; 54];
+    header[0..2].copy_from_slice(b"BM");
+    header[14] = 40;
+    header[18..22].copy_from_slice(&5000u32.to_le_bytes());
+    header[22..26].copy_from_slice(&3000u32.to_le_bytes());
+    header[26] = 1;
+    header[28] = 24;
+    let big = bmp::probe(&header).map_err(Error::Bmp).err().expect("too large");
+    assert_eq!(problem("/big.bmp", &big), "/big.bmp: 5000x3000 is too large (at most 4096x4096); the desktop is black");
+
+    // a path that is not there (read only: fine on real PCs too)
+    let missing = check("/no such folder/sunset.bmp", 1024, 768).err().expect("missing");
+    assert_eq!(missing, Error::NotFound);
+    assert_eq!(problem("/no such folder/sunset.bmp", &missing), "/no such folder/sunset.bmp: not found; the desktop is black");
+    assert_eq!(check("/", 1024, 768).err(), Some(Error::Folder));
+
+    // the sample pictures (the test image is fresh, so they are there)
+    #[cfg(feature = "qemu-test")]
+    {
+        for name in ["sunset", "aurora", "sea"] {
+            let path = alloc::format!("/pictures/wallpapers/{name}.bmp");
+            assert_eq!(check(&path, 1920, 1080), Ok((1280, 720)), "{path}");
+        }
+        let p = super::wallpaper::prepare("/pictures/wallpapers/sunset.bmp", Mode::Fit, 160, 120, black).expect("prepare");
+        assert_eq!((p.width, p.height), (160, 120));
+        assert!(at(&p, 80, 0) == black && at(&p, 80, 119) == black, "fit: black bars on a 4:3 screen");
+        assert!(at(&p, 80, 60) != black, "the picture in the middle");
+    }
+}
+
 /// Every control open in turn (the Start menu and its Programs list, the window menu, a move
 /// by keys, the snap outline, the cards, the question) composes with no leftovers: after each
 /// change the picture equals one composed from scratch.
@@ -762,6 +828,27 @@ mod live {
             assert_eq!(display::desk_pixel(x, y), wm.back_pixel(x, y), "framebuffer at {x},{y}");
         }
         assert_ne!(display::desk_pixel(5, 5), display::desk_pixel(w / 2, h - 20), "the taskbar is not wallpaper");
+        let black = crate::theme::current().look().black;
+        assert_eq!(display::desk_pixel(w / 2, h / 2), Some(black), "the desktop is black (D-019)");
+
+        // A picture as wallpaper, tiled: the screen shows its pixels; a bad path is black.
+        let theme_before = crate::theme::current();
+        let mut t = theme_before;
+        t.set("wallpaper", &["/pictures/colors.bmp"]).unwrap();
+        t.set("wallpaper.mode", &["tile"]).unwrap();
+        crate::theme::apply(t);
+        settle(&mut wm);
+        let pic = crate::picture::load("/pictures/colors.bmp").expect("colors.bmp");
+        let (x, y) = (w / 2, h / 2);
+        let want = pic.pixels[(y % pic.height as usize) * pic.width as usize + x % pic.width as usize];
+        assert_eq!(display::desk_pixel(x, y), Some(want), "a tile's pixel on the screen");
+        assert_eq!(display::desk_pixel(x, y), wm.back_pixel(x, y));
+        t.set("wallpaper", &["/pictures/no-such.bmp"]).unwrap();
+        crate::theme::apply(t);
+        settle(&mut wm);
+        assert_eq!(display::desk_pixel(x, y), Some(black), "a bad path leaves it black");
+        crate::theme::apply(theme_before);
+        settle(&mut wm);
 
         // Alt+T: a terminal window with a prompt; typing reaches it and shows.
         alt(b't');

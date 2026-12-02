@@ -292,6 +292,7 @@ mouse and its pointer are never sent. Some terminal programs keep Ctrl-S
 and Ctrl-Q for flow control (as with the editors), and an Esc followed
 quickly by a letter counts as Alt plus the letter, which paint ignores.
 
-Samples: /pictures/colors.bmp (64x40, the 16 colors as a 4x4 grid) and
+Samples: /pictures/colors.bmp (64x40, the 16 colors as a 4x4 grid),
 /pictures/gradient.bmp (256x128, a gradient of many colors, for trying
-dithering, shrinking and zoom).
+dithering, shrinking and zoom), and three wallpapers of 1280x720 in
+/pictures/wallpapers: sunset.bmp, aurora.bmp and sea.bmp (desktop.txt).

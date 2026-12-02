@@ -37,7 +37,7 @@ fn scene(preset: Preset, s: Scale, w: usize, h: usize, bios: Font) -> Bitmap {
     let clock: [&[u8]; 2] = [b"14:05", b"01/12/2026"];
     let bar = Layout::new(screen, s, 5, 0, false, taskbar::clock_width(&text, s, &clock));
     let work = Rect::new(0, 0, w as i32, bar.bar.y);
-    wallpaper::draw(&mut bmp.canvas(), &look, s, work);
+    wallpaper::draw(&mut bmp.canvas(), &look, work);
 
     // an inactive terminal behind, an active editor in front
     let back = s.rect(0, 0, 344, 64, 648, 432);
@@ -98,5 +98,5 @@ fn golden_desktops() {
     assert_eq!((got, at_150), (GOLDEN.to_vec(), GOLDEN_150), "a chrome pixel moved; look at GFX_SHOTS before updating");
 }
 
-const GOLDEN: [u32; 5] = [0x8AC03610, 0xA8535B87, 0xFFC2FCA2, 0x1355B66C, 0x0534FEC5];
-const GOLDEN_150: u32 = 0xF48BA3AA;
+const GOLDEN: [u32; 5] = [0x5C320AD7, 0x803B158C, 0x7D5FAAA8, 0x2D62A169, 0x887B0B03];
+const GOLDEN_150: u32 = 0x5554A117;

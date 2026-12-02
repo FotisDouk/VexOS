@@ -113,7 +113,7 @@ The colored things:
   editor             the text in the text editor and the hex editor
   editor.status      the editors' status bar
   editor.dim         the ~ past the end of a file (text color only)
-  desktop            the desktop's background and the names of icons
+  desktop            the home screen's background and the icon names
   desktop.header     the top row of the home screen
   desktop.hint       the row of key reminders
   desktop.message    messages and questions on the home screen
@@ -130,8 +130,9 @@ The colored things:
   switcher           the Alt+Tab list
   switcher.selected  its highlighted entry
 Both desktops use the desktop, icon, taskbar and switcher items where they
-fit: the windowed desktop's wallpaper is the 'desktop' color, and its
-Alt+Tab cards use 'switcher'.
+fit; the windowed desktop's Alt+Tab cards use 'switcher'. Its background
+is black (palette.black) or a picture (wallpaper, below): there an icon
+name too dark to read on black is drawn in white instead.
 The windowed desktop also uses:
   window             window frames, dialogs and their buttons
   window.active      the title bar of the window with the keyboard
@@ -168,11 +169,33 @@ Options:
   accent             #rrggbb: the one accent colour of the windowed
                      desktop (the focus ring, the Start mark, the line
                      under the active taskbar button)
-  wallpaper          default (dots and a large V on the 'desktop'
-                     color) or none (only the 'desktop' color)
+  wallpaper          none (black, at first) or a picture (.bmp): the
+                     windowed desktop's background ('default' is
+                     read as none)
+  wallpaper.mode     how the picture covers the screen: fill (at first;
+                     scaled to cover it, centered, the edges cut off),
+                     fit (scaled to fit, centered, black bars), center
+                     (its own size, centered) or tile (its own size,
+                     repeated from the top left)
 
-Presets: classic (a teal desktop, light gray windows with navy title
-bars, light gray on black in terminals), vga (the colors before that:
+The wallpaper:
+  theme wallpaper /pictures/wallpapers/sunset.bmp
+  theme wallpaper.mode fit
+  theme wallpaper none
+A name without a leading / is taken from the current folder. Three
+samples come with the system, 1280x720 each, in /pictures/wallpapers:
+sunset.bmp (mountains at sunset), aurora.bmp (northern lights over a
+lake) and sea.bmp (the open sea under a blue sky). Any BMP that 'gview'
+shows works. The picture is read and scaled once, when the desktop
+starts or the setting or the screen size changes, and needs memory for
+the picture plus 4 bytes per screen pixel. If it cannot be shown (not
+there, not a picture, too large, not enough memory) the setting is kept,
+the desktop is black, and 'theme wallpaper' says why, e.g.
+  /pictures/x.bmp: not found; the desktop is black
+A preset sets the wallpaper back to none.
+
+Presets: classic (light gray windows with navy title bars, light gray
+on black in terminals, a teal text desktop), vga (the colors before that:
 the standard VGA palette and a blue desktop), dark, light and amber (an
 amber monochrome screen, through the palette). A preset sets every
 setting; change single ones afterwards. 'palette.<color> default' gives

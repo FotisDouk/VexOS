@@ -57,10 +57,86 @@ fn derived_shades_match_the_design() {
     assert_eq!(l.darken(l.button_close.bg, 40), 0x982125);
     assert_eq!(l.menu_dim(), 0x4C4C4C);
     assert_eq!(lerp(0, 0xC0C0C0, 102), 0x4C4C4C);
-    let base = l.desktop.bg;
-    assert_eq!(base, 0x0F7480);
-    assert_eq!(wallpaper::dot_color(&l, base), 0x0E6A74);
-    assert_eq!([l.lighten(base, 16), l.darken(base, 40)], [0x1E7C87, 0x0D626C]);
+    // the windowed desktop is black in every preset (D-019): the palette's black
+    for p in Preset::ALL {
+        let l = p.look();
+        assert_eq!(wallpaper::background(&l), l.black, "{}", p.name());
+    }
+    assert_eq!(wallpaper::background(&l), 0x000000);
+    assert_eq!(wallpaper::background(&Preset::Dark.look()), 0x14161A);
+}
+
+/// Icon labels and the chosen icon's frame on the black background (design 1.2): at least
+/// 4.5:1 in every preset; light's black labels and blue frame become its white.
+#[test]
+fn icon_labels_on_black() {
+    use crate::ui::deskicon;
+    let ratio = |a: u32, b: u32| (contrast(a, b) + 5) / 10;
+    for (p, want) in Preset::ALL.into_iter().zip([210, 181, 191, 115, 210]) {
+        let l = p.look();
+        let label = deskicon::label_color(&l);
+        assert!(contrast(label, l.black) >= 450 && contrast(deskicon::frame_color(&l), l.black) >= 450, "{}", p.name());
+        assert_eq!(ratio(label, l.black), want, "{}", p.name());
+    }
+    let light = Preset::Light.look();
+    assert_eq!(deskicon::label_color(&light), light.white);
+    assert_eq!(deskicon::label_color(&Preset::Amber.look()), Preset::Amber.look().desktop.fg, "amber keeps its yellow");
+}
+
+/// The wallpaper's four modes (design section 2): where the picture goes, and what is drawn.
+#[test]
+fn wallpaper_modes() {
+    use wallpaper::{place, render, Mode};
+    // a 16:9 picture on a 4:3 screen, and a 4:3 one on a 16:9 screen
+    assert_eq!(place(Mode::Fill, 1280, 720, 1024, 768), r(-171, 0, 1365, 768));
+    assert_eq!(place(Mode::Fit, 1280, 720, 1024, 768), r(0, 96, 1024, 576));
+    assert_eq!(place(Mode::Center, 1280, 720, 1024, 768), r(-128, 24, 1280, 720));
+    assert_eq!(place(Mode::Tile, 1280, 720, 1024, 768), r(0, 0, 1280, 720));
+    assert_eq!(place(Mode::Fill, 1280, 720, 1920, 1080), r(0, 0, 1920, 1080));
+    assert_eq!(place(Mode::Fit, 640, 480, 1920, 1080), r(240, 0, 1440, 1080));
+    assert_eq!(place(Mode::Fill, 640, 480, 1920, 1080), r(0, -180, 1920, 1440));
+    assert_eq!(place(Mode::Center, 64, 40, 1920, 1080), r(928, 520, 64, 40));
+    assert_eq!(place(Mode::Fill, 0, 40, 1920, 1080), r(0, 0, 0, 0));
+    assert_eq!(place(Mode::Fit, 4096, 1, 1920, 1080), r(0, 539, 1920, 1), "never thinner than a pixel");
+    for m in Mode::ALL {
+        assert_eq!(Mode::from_name(m.name()), Some(m));
+    }
+    assert_eq!(Mode::from_name("CENTRE"), Some(Mode::Center));
+    assert_eq!(Mode::from_name("stretch"), None);
+
+    // a 4x2 picture: left half red, right half blue
+    let (red, blue, bg) = (0xFF0000, 0x0000FF, 0x000000);
+    let pic: [u32; 8] = [red, red, blue, blue, red, red, blue, blue];
+    let v = crate::View::new(&pic, 4, 2, 4).unwrap();
+    let mut out = [7u32; 8 * 8];
+    let at = |o: &[u32], x: usize, y: usize| o[y * 8 + x];
+    // fit on 8x8: 8x4 in the middle, black above and below
+    assert!(render(Mode::Fit, &v, 8, 8, bg, &mut out));
+    assert_eq!([at(&out, 0, 0), at(&out, 0, 1), at(&out, 0, 2), at(&out, 7, 5), at(&out, 0, 6)], [bg, bg, red, blue, bg]);
+    // fill on 8x8: 16x8, cut to the middle: the red/blue edge stays in the middle
+    assert!(render(Mode::Fill, &v, 8, 8, bg, &mut out));
+    assert_eq!([at(&out, 0, 0), at(&out, 0, 7), at(&out, 7, 0)], [red, red, blue]);
+    assert!(out.iter().all(|&p| p != 7 && p != bg), "fill covers everything");
+    // centre: 1:1 in the middle
+    assert!(render(Mode::Center, &v, 8, 8, bg, &mut out));
+    assert_eq!([at(&out, 2, 3), at(&out, 5, 4), at(&out, 1, 3), at(&out, 2, 5)], [red, blue, bg, bg]);
+    // tile: repeated from the top-left corner
+    assert!(render(Mode::Tile, &v, 8, 8, bg, &mut out));
+    assert_eq!([at(&out, 0, 0), at(&out, 2, 0), at(&out, 4, 3), at(&out, 6, 7)], [red, blue, red, blue]);
+    // growing blends neighbours; shrinking averages
+    let grey: [u32; 2] = [0x000000, 0xFFFFFF];
+    let g = crate::View::new(&grey, 2, 1, 2).unwrap();
+    let mut wide = [0u32; 8];
+    assert!(render(Mode::Fill, &g, 8, 1, bg, &mut wide));
+    assert_eq!((wide[0], wide[7]), (0x000000, 0xFFFFFF), "the ends keep their colour");
+    assert!(wide[3] > 0x404040 && wide[3] < 0xC0C0C0 && wide[2] < wide[3] && wide[3] < wide[4], "{wide:x?}");
+    let mut one = [0u32; 1];
+    assert!(render(Mode::Fit, &g, 1, 1, bg, &mut one));
+    assert_eq!(one[0], 0x808080, "two pixels averaged");
+    // a buffer too small for the screen is refused and left alone
+    let mut small = [5u32; 10];
+    assert!(!render(Mode::Fill, &v, 8, 8, bg, &mut small));
+    assert!(small.iter().all(|&p| p == 5));
 }
 
 /// The contrast table of the design's section 1.2 (ratios x 10, as printed there).
@@ -393,7 +469,15 @@ fn drawing_never_panics_or_spills() {
         taskbar::draw(&mut c, &l, &t, s, &tl, &taskbar::Bar { entries: &entries[..n], start_open: true, start_hover: false, start_focus: true, clock: &[b"14:05", b"01/12/2026"] });
         let m = startmenu::rect(rect, s, &startmenu::M1_ROWS);
         startmenu::draw(&mut c, &l, &t, s, m, &startmenu::M1_ROWS, rng.next() as usize % 14, Some(3));
-        wallpaper::draw(&mut c, &l, s, r(rng.wild(100), rng.wild(100), rng.range(0, 400), rng.range(0, 400)));
+        wallpaper::draw(&mut c, &l, r(rng.wild(100), rng.wild(100), rng.range(0, 400), rng.range(0, 400)));
+        let (pw, ph) = (rng.range(1, 9) as usize, rng.range(1, 9) as usize);
+        let pic = [0x123456u32; 81];
+        let v = crate::View::new(&pic, pw, ph, pw).unwrap();
+        let (sw, sh) = (rng.range(0, 40) as usize, rng.range(0, 40) as usize);
+        let mut screen = alloc::vec![0u32; sw * sh];
+        let mode = wallpaper::Mode::ALL[rng.next() as usize % 4];
+        assert!(wallpaper::render(mode, &v, sw, sh, 0, &mut screen));
+        assert!(mode != wallpaper::Mode::Fill || screen.iter().all(|&p| p == 0x123456), "fill covers all");
     }
     assert!(buf.padding_intact());
 }

@@ -55,8 +55,12 @@ desktop (titles, menus, icon names, the clock) use the UI font
 (credits.txt); the text inside terminals and editors keeps the 8x16 cells.
 Sizes below are in pixels at text size 100%: at 'display -s 200' every
 measure is twice as big.
-The wallpaper is the 'desktop' color with a dot grid and a large V; 'theme
-wallpaper none' gives the plain color. 'display' and 'theme' work on the
+The wallpaper is black, or a picture of your choice:
+  theme wallpaper /pictures/wallpapers/aurora.bmp
+shows one of the three samples (sunset.bmp, aurora.bmp, sea.bmp in
+/pictures/wallpapers), and 'theme wallpaper.mode fill|fit|center|tile'
+says how it covers the screen (commands/screen.txt); 'theme wallpaper
+none' is black again. 'display' and 'theme' work on the
 desktop: everything is laid out and drawn again at once, and every window
 is kept (those that no longer fit are moved or made smaller). 'display
 text' is refused ("leave the desktop first"), and so is a size and text
@@ -329,7 +333,8 @@ Colors
 Every color of the desktop (wallpaper, windows, menus, the taskbar, the
 icons by type, ...) and the clock's format can be changed with 'theme'
 (commands/screen.txt), e.g. 'theme preset dark', 'theme accent #c04000' or
-'theme wallpaper none'. A theme change restyles the whole desktop at once.
+'theme wallpaper /pictures/wallpapers/sea.bmp'. A theme change restyles
+the whole desktop at once.
 
 Limits
 ------

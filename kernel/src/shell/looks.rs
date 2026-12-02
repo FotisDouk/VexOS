@@ -251,7 +251,15 @@ fn list_theme(out: &mut dyn Write, look: &Theme) -> CmdResult {
     Ok(())
 }
 
-pub(super) fn cmd_theme(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult {
+/// Why the wallpaper picture would leave the desktop black, if it would (`theme wallpaper`).
+fn wallpaper_problem(look: &Theme) -> Option<String> {
+    let path = look.wallpaper.path()?;
+    // on the desktop the screen's size is known; elsewhere only the picture is counted
+    let (w, h) = if crate::wm::is_running() { display::area_px() } else { (0, 0) };
+    crate::wm::wallpaper::check(path, w, h).err().map(|e| crate::wm::wallpaper::problem(path, &e))
+}
+
+pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult {
     let mut out = Pager::new(out, a.has('p'));
     let mut look = theme::current();
     let changed = match a.pos[..] {
@@ -271,9 +279,24 @@ pub(super) fn cmd_theme(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
         [name] => {
             let value = look.value(name).ok_or_else(|| CmdError::Message(format!("unknown setting: {name} (see 'theme')")))?;
             writeln!(out, "{name} {value}")?;
+            if name.eq_ignore_ascii_case("wallpaper") {
+                if let Some(problem) = wallpaper_problem(&look) {
+                    writeln!(out, "{problem}")?;
+                }
+            }
             return Ok(());
         }
         [name, ref value @ ..] => {
+            // a wallpaper picture's path is taken from the current folder
+            let keyword = matches!(value, [w] if w.eq_ignore_ascii_case("none") || w.eq_ignore_ascii_case("default"));
+            let (full, one): (String, [&str; 1]);
+            let value: &[&str] = if name.eq_ignore_ascii_case("wallpaper") && !keyword {
+                full = sh.path(&value.join(" "));
+                one = [full.as_str()];
+                &one
+            } else {
+                value
+            };
             look.set(name, value)?;
             format!("{name} {}", look.value(name).unwrap_or_default())
         }
@@ -284,6 +307,12 @@ pub(super) fn cmd_theme(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
     } else {
         theme::save()?;
         writeln!(out, "Now {changed} (saved)")?;
+    }
+    // a picture that cannot be shown is kept (it may be put there later), but said at once
+    if matches!(a.pos.first(), Some(n) if n.eq_ignore_ascii_case("wallpaper") || n.eq_ignore_ascii_case("wallpaper.mode")) {
+        if let Some(problem) = wallpaper_problem(&look) {
+            writeln!(out, "{problem}")?;
+        }
     }
     Ok(())
 }

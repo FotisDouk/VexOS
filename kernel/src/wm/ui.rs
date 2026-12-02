@@ -21,13 +21,14 @@
 use super::compose::Target;
 use super::geom::{self, Frame, Metrics, Part, Placement, BOTTOM, RIGHT};
 use super::icons::{self, Icons};
+use super::wallpaper::{self as picture, Prepared};
 use super::{Command, Desk, Window};
 use crate::desktop::home::{Action as IconAction, DESKTOP_DIR};
 use crate::desktop::launch::{self, Launch};
 use crate::input::{Key, Named};
 use crate::mouse::{self, Button as MouseButton};
 use crate::shell::CmdError;
-use crate::theme::{self, Wallpaper};
+use crate::theme;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -183,7 +184,10 @@ pub struct Ui {
     look: Look,
     /// `display::generation` the look was made for.
     generation: u64,
-    wallpaper: Wallpaper,
+    /// The picture at screen size, if `theme wallpaper` names one that could be read; what it
+    /// was made from (also when that failed, so it is not tried again every step).
+    wall: Option<Prepared>,
+    wall_key: Option<picture::Key>,
     font: Option<UiFont<'static>>,
     /// The clock's lines (time, then date) as last drawn.
     clock: Vec<String>,
@@ -274,7 +278,8 @@ impl Ui {
         Ui {
             look: theme.look(),
             generation: crate::display::generation(),
-            wallpaper: theme.wallpaper,
+            wall: None,
+            wall_key: None,
             font: UiFont::parse(UI_FONT_DATA),
             clock: Vec::new(),
             question: None,
@@ -429,9 +434,13 @@ impl Ui {
         let work = desk.m.work();
         let Some((mut c, ox, oy)) = t.canvas() else { return };
         let look = &self.look;
-        c.fill_rect(desk.m.screen.translate(-ox, -oy), look.desktop.bg);
-        if self.wallpaper == Wallpaper::Default {
-            wallpaper::draw(&mut c, look, s, work.translate(-ox, -oy));
+        let screen = desk.m.screen;
+        wallpaper::draw(&mut c, look, screen.translate(-ox, -oy));
+        if let Some(p) = &self.wall {
+            if let Some(view) = gfx::View::new(&p.pixels, p.width, p.height, p.width) {
+                let (cw, ch) = (c.width() as i32, c.height() as i32);
+                c.blit(&view, Rect::new(ox - screen.x, oy - screen.y, cw, ch), 0, 0);
+            }
         }
         let text = self.text(s, bios);
         let clip = Rect::new(ox, oy, c.width() as i32, c.height() as i32);
@@ -1323,11 +1332,10 @@ impl Ui {
         let generation = crate::display::generation();
         if generation != self.generation {
             self.generation = generation;
-            let theme = theme::current();
-            self.look = theme.look();
-            self.wallpaper = theme.wallpaper;
+            self.look = theme::current().look();
             desk.damage_all();
         }
+        self.follow_wallpaper(desk);
         let grid = deskicon::grid(desk.m.work(), scale(desk));
         if grid != self.icons.grid {
             self.icons.set_grid(grid);
@@ -1362,6 +1370,33 @@ impl Ui {
         if self.icons.drag.is_none() && self.icons.selected >= self.icons.list.len() {
             self.icons.selected = 0;
         }
+    }
+
+    /// Makes the wallpaper picture again when `theme wallpaper`, `wallpaper.mode`, the palette's
+    /// black or the screen's size changed. The old one is freed first; a picture that cannot be
+    /// shown leaves the desktop black and says why on the manager's screen (`theme wallpaper`
+    /// says it in the terminal).
+    fn follow_wallpaper(&mut self, desk: &mut Desk) {
+        let t = theme::current();
+        let key = picture::Key {
+            wallpaper: t.wallpaper,
+            mode: t.wallpaper_mode,
+            black: self.look.black,
+            width: desk.m.screen.w.max(0) as usize,
+            height: desk.m.screen.h.max(0) as usize,
+        };
+        if self.wall_key == Some(key) {
+            return;
+        }
+        self.wall_key = Some(key);
+        self.wall = None;
+        if let Some(path) = key.wallpaper.path() {
+            match picture::prepare(path, key.mode, key.width, key.height, key.black) {
+                Ok(p) => self.wall = Some(p),
+                Err(e) => crate::println!("wallpaper: {}", picture::problem(path, &e)),
+            }
+        }
+        desk.damage_all();
     }
 
     /// Asks a y/n question (it takes the keyboard until answered). Everything behind is

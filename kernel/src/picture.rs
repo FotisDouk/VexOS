@@ -1,4 +1,5 @@
-//! Loading and saving pictures (BMP, through the `bmp` crate), for `view`, `gview` and paint.
+//! Loading and saving pictures (BMP, through the `bmp` crate), for `view`, `gview`, paint and the
+//! desktop's wallpaper.
 //!
 //! A picture's size comes from the user, and a failed allocation panics the kernel, so every
 //! allocation that grows with a picture is checked first with `fits`: the file before it is
@@ -60,8 +61,8 @@ fn fs_error(e: fs::FsError) -> Error {
     }
 }
 
-/// Reads and decodes the picture at `path` (absolute). Any file is tried, whatever its name.
-pub fn load(path: &str) -> Result<Image, Error> {
+/// Reads the file at `path` (absolute), if it is a file and fits in memory.
+fn read(path: &str) -> Result<Vec<u8>, Error> {
     let info = fs::with(|fs| fs.stat(path)).map_err(fs_error)?;
     if info.is_dir {
         return Err(Error::Folder);
@@ -69,7 +70,19 @@ pub fn load(path: &str) -> Result<Image, Error> {
     if !fits(info.size() as usize) {
         return Err(Error::Memory(info.size() as usize));
     }
-    let data = fs::with(|fs| fs.read(path)).map_err(fs_error)?;
+    fs::with(|fs| fs.read(path)).map_err(fs_error)
+}
+
+/// Reads the file at `path` (absolute) and checks that it is a picture that can be read, without
+/// decoding it: its size and depth.
+pub fn probe(path: &str) -> Result<bmp::Header, Error> {
+    let data = read(path)?;
+    bmp::probe(&data).map_err(Error::Bmp)
+}
+
+/// Reads and decodes the picture at `path` (absolute). Any file is tried, whatever its name.
+pub fn load(path: &str) -> Result<Image, Error> {
+    let data = read(path)?;
     let header = bmp::probe(&data).map_err(Error::Bmp)?;
     let bytes = header.pixel_bytes() as usize;
     if !fits(bytes) {

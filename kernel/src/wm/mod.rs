@@ -28,6 +28,7 @@ pub mod pointer;
 pub mod run;
 pub mod selftest;
 pub mod ui;
+pub mod wallpaper;
 
 use crate::input::{Key, Named, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use crate::sync::SpinLock;
