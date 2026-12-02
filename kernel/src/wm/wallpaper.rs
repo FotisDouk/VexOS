@@ -67,10 +67,10 @@ pub fn prepare(path: &str, mode: WallpaperMode, width: usize, height: usize, bg:
 
 /// Whether the picture at `path` (absolute) can be read and decoded now: the same reading and
 /// memory checks as `picture::load` (the decoded pixels counted while the file is held),
-/// without decoding. Returns its size. `theme wallpaper` runs it before a new setting takes
-/// effect, so it never reads the file while the manager does. Off the desktop its answer is
-/// the message; on the desktop the manager's own result is (`result`), as only the manager
-/// knows what fits beside the desktop's buffers.
+/// without decoding. Returns its size. `theme wallpaper` runs it off the desktop only, and its
+/// answer is the message. On the desktop the manager is the only task that reads the picture
+/// (a second read at the same time could pass the same memory check), and its own result is
+/// the message (`result`), as only the manager knows what fits beside the desktop's buffers.
 pub fn check(path: &str) -> Result<(u32, u32), Error> {
     let header = picture::probe(path)?;
     Ok((header.width, header.height))
