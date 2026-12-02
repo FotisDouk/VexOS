@@ -301,6 +301,14 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
             format!("{name} {}", look.value(name).unwrap_or_default())
         }
     };
+    // A picture that cannot be shown is kept (it may be put there later), but said at once.
+    // Checked before the theme changes: the check reads the file, and so does the desktop's
+    // manager as soon as it sees the new setting. Both check the free memory before reading,
+    // so they must not read at the same time.
+    let problem = match a.pos.first() {
+        Some(n) if n.eq_ignore_ascii_case("wallpaper") || n.eq_ignore_ascii_case("wallpaper.mode") => wallpaper_problem(&look),
+        _ => None,
+    };
     theme::apply(look);
     if a.has('n') {
         writeln!(out, "Now {changed} (not saved)")?;
@@ -308,11 +316,8 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
         theme::save()?;
         writeln!(out, "Now {changed} (saved)")?;
     }
-    // a picture that cannot be shown is kept (it may be put there later), but said at once
-    if matches!(a.pos.first(), Some(n) if n.eq_ignore_ascii_case("wallpaper") || n.eq_ignore_ascii_case("wallpaper.mode")) {
-        if let Some(problem) = wallpaper_problem(&look) {
-            writeln!(out, "{problem}")?;
-        }
+    if let Some(problem) = problem {
+        writeln!(out, "{problem}")?;
     }
     Ok(())
 }

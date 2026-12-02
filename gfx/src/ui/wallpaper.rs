@@ -4,8 +4,8 @@
 //!
 //! A picture that shrinks is area-averaged (each screen pixel averages the source pixels under
 //! it); one that grows is interpolated between its four nearest pixels, so a small picture is
-//! soft rather than blocky. Integer maths only, nothing panics, and the only allocation (two
-//! column tables of the screen's width) is fallible.
+//! soft rather than blocky. Integer maths only, nothing panics, and the only allocation (a
+//! column table of the screen's width, `COLUMN_BYTES` a column) is fallible.
 
 use super::Look;
 use crate::canvas::{Canvas, View};
@@ -97,6 +97,10 @@ struct Tap {
     b: u32,
     weight: u32,
 }
+
+/// The bytes `render` allocates per screen column (its column table), for callers that check
+/// the free memory first.
+pub const COLUMN_BYTES: usize = core::mem::size_of::<Tap>();
 
 fn tap(i: u64, src: u64, dst: u64, grow: bool) -> Tap {
     if grow {

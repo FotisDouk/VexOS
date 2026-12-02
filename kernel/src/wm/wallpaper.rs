@@ -40,15 +40,16 @@ pub struct Key {
 pub fn scale(image: &Image, mode: WallpaperMode, width: usize, height: usize, bg: u32, fits: impl Fn(usize) -> bool) -> Result<Prepared, Error> {
     let len = width.saturating_mul(height);
     let bytes = len.saturating_mul(4);
-    // the buffer, and the two column tables `render` makes (8 bytes per column)
-    if !fits(bytes.saturating_add(width.saturating_mul(8))) {
+    // the buffer, and the column table `render` makes
+    let columns = width.saturating_mul(wallpaper::COLUMN_BYTES);
+    if !fits(bytes.saturating_add(columns)) {
         return Err(Error::Memory(bytes));
     }
     let mut pixels = heap::try_vec(len, 0u32).ok_or(Error::Memory(bytes))?;
     let (w, h) = (image.width as usize, image.height as usize);
     let view = View::new(&image.pixels, w, h, w).ok_or(Error::Bmp(bmp::Error::NotBmp))?;
     if !wallpaper::render(mode, &view, width, height, bg, &mut pixels) {
-        return Err(Error::Memory(width.saturating_mul(8)));
+        return Err(Error::Memory(columns));
     }
     Ok(Prepared { pixels, width, height })
 }
