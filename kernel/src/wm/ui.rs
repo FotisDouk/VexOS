@@ -212,6 +212,8 @@ pub struct Ui {
     /// The focused window and the number of windows when the taskbar last scrolled to the
     /// focused button: it scrolls there again only when one of them changes, so the arrows work.
     bar_seen: (Option<u32>, usize),
+    /// Made by [`Ui::fixed`]: the default theme, whatever the user saved.
+    fixed: bool,
 }
 
 /// `a` with `b`, either of which may be empty.
@@ -275,9 +277,29 @@ pub fn window_icon(win: &Window) -> gfx::ui::Icon {
 
 impl Ui {
     pub fn new() -> Ui {
-        let theme = theme::current();
-        let mut icons = Icons::new();
-        icons.load();
+        Ui::make(false)
+    }
+
+    /// A desktop's look that ignores what the user saved, for the self-tests that run at every
+    /// boot: the default theme's colours and clock, no wallpaper picture, and only the built-in
+    /// icons in their usual places (not `/desktop` or `icons.cfg`).
+    pub fn fixed() -> Ui {
+        Ui::make(true)
+    }
+
+    fn make(fixed: bool) -> Ui {
+        let mut ui = Ui::with_theme(if fixed { theme::Theme::DEFAULT } else { theme::current() });
+        ui.fixed = fixed;
+        if fixed {
+            ui.icons.set(crate::desktop::home::icons_for(DESKTOP_DIR, Vec::new()), Vec::new());
+        } else {
+            ui.icons.load();
+        }
+        ui
+    }
+
+    fn with_theme(theme: theme::Theme) -> Ui {
+        let icons = Icons::new();
         Ui {
             look: theme.look(),
             generation: crate::display::generation(),
@@ -299,6 +321,16 @@ impl Ui {
             icons,
             bar_first: 0,
             bar_seen: (None, 0),
+            fixed: false,
+        }
+    }
+
+    /// The theme this desktop draws with: the user's, or the default one for [`Ui::fixed`].
+    fn theme(&self) -> theme::Theme {
+        if self.fixed {
+            theme::Theme::DEFAULT
+        } else {
+            theme::current()
         }
     }
 
@@ -1342,7 +1374,7 @@ impl Ui {
         let generation = crate::display::generation();
         if generation != self.generation {
             self.generation = generation;
-            self.look = theme::current().look();
+            self.look = self.theme().look();
             desk.damage_all();
         }
         self.follow_wallpaper(desk);
@@ -1351,7 +1383,7 @@ impl Ui {
             self.icons.set_grid(grid);
             desk.damage(desk.m.work());
         }
-        let clock = clock_lines(&theme::current(), crate::clock::now());
+        let clock = clock_lines(&self.theme(), crate::clock::now());
         if clock != self.clock {
             self.clock = clock;
             // the clock's width may move the buttons too
@@ -1390,6 +1422,9 @@ impl Ui {
     /// shown leaves the desktop black and says why on the manager's screen (`theme wallpaper`
     /// says it in the terminal).
     fn follow_wallpaper(&mut self, desk: &mut Desk) {
+        if self.fixed {
+            return;
+        }
         let t = theme::current();
         let key = picture::Key {
             wallpaper: t.wallpaper,

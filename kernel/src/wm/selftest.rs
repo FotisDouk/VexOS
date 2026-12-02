@@ -1,6 +1,10 @@
 //! Boot self-tests of the windowed desktop. The pure ones (geometry, hit tests, focus, keys,
 //! composing into a heap buffer) run on every boot; `live` starts the real desktop and drives
 //! it with injected keys and mouse packets (QEMU only: it switches the display mode).
+//!
+//! The ones that run on every boot draw with [`Ui::fixed`] (the default theme, the built-in
+//! icons, no wallpaper picture): they must pass whatever looks, icons and wallpaper the user
+//! saved, since the theme is loaded before them.
 
 use super::compose::{Cells, Compositor, Painter};
 use super::geom::{self, Metrics, Part, Placement, BOTTOM, LEFT, RIGHT, TOP};
@@ -292,11 +296,13 @@ fn painter() -> Painter {
 
 /// Composing into a heap buffer: the wallpaper, a window's cells and title, the pointer kept
 /// out of the back buffer, and after any number of moves, focus changes and edits the picture
-/// equals one composed from scratch (no leftovers).
+/// equals one composed from scratch (no leftovers). In the default theme's colours, not the
+/// user's (amber's taskbar is as black as the desktop).
 pub fn compose() {
     let (w, h) = (640usize, 480usize);
     let m = Metrics::new(w as i32, h as i32, 100);
-    let ui = Ui::new();
+    let ui = Ui::fixed();
+    let look = crate::theme::Theme::DEFAULT.look();
     let mut desk = Desk::new(m);
     let Some(mut comp) = Compositor::new(w, h, painter()) else {
         crate::println!("  (no memory for a 640x480 test buffer: skipped)");
@@ -313,10 +319,11 @@ pub fn compose() {
         true
     };
     assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
-    let wallpaper = comp.pixel(10, 10).unwrap();
     assert_eq!(copied, [(0, 0, w, h)], "the first frame is all of it");
+    assert_eq!(comp.pixel(10, 10), Some(look.black), "the desktop is black");
     assert_eq!(comp.pixel(10, 470), comp.pixel(320, 470), "the taskbar");
-    assert_ne!(comp.pixel(320, 470), Some(wallpaper));
+    assert_eq!(comp.pixel(320, 470), Some(look.taskbar.bg), "the taskbar's face");
+    assert_ne!(look.taskbar.bg, look.black, "the default taskbar stands out from the desktop");
 
     let a = desk.open(1, 101, "first", (40, 10));
     let b = desk.open(2, 102, "second", (30, 12));
@@ -387,7 +394,7 @@ pub fn controls() {
     use alloc::string::String;
     let m = Metrics::new(1024, 768, 100);
     let mut desk = Desk::new(m);
-    let mut ui = Ui::new();
+    let mut ui = Ui::fixed();
     ui.tick(&mut desk);
     assert_eq!(ui.icons.grid, (10, 7), "10 x 7 icon cells at 1024x768");
 
@@ -463,7 +470,7 @@ pub fn controls() {
     // and keep it there until the focus or the windows change.
     {
         let mut many = Desk::new(m);
-        let mut u = Ui::new();
+        let mut u = Ui::fixed();
         let n = 50;
         let ids: Vec<u32> = (0..n).map(|k| many.open(1 + k, 200 + k as u32, "Terminal", (80, 25))).collect();
         u.tick(&mut many);
@@ -683,7 +690,7 @@ pub fn wallpaper() {
 pub fn controls_compose() {
     let (w, h) = (800usize, 600usize);
     let m = Metrics::new(w as i32, h as i32, 100);
-    let mut ui = Ui::new();
+    let mut ui = Ui::fixed();
     let mut desk = Desk::new(m);
     let Some(mut comp) = Compositor::new(w, h, painter()) else {
         crate::println!("  (no memory for an 800x600 test buffer: skipped)");
@@ -742,7 +749,7 @@ pub fn controls_compose() {
     // the snapped window's line is drawn in window.border
     let f = desk.get(b).unwrap().frame(&m);
     assert!(!f.line.is_empty());
-    let border = crate::theme::current().look().window_border;
+    let border = crate::theme::Theme::DEFAULT.look().window_border;
     assert_eq!(comp.pixel(f.line.x as usize, (f.line.y + f.line.h - 10) as usize), Some(border));
 }
 
@@ -920,8 +927,10 @@ mod live {
         for (x, y) in [(5, 5), (w / 2, h / 2), (w - 1, h - 1), (w / 2, h - 20)] {
             assert_eq!(display::desk_pixel(x, y), wm.back_pixel(x, y), "framebuffer at {x},{y}");
         }
-        assert_ne!(display::desk_pixel(5, 5), display::desk_pixel(w / 2, h - 20), "the taskbar is not wallpaper");
-        let black = crate::theme::current().look().black;
+        // (in the theme's own colours: amber's taskbar is as black as the desktop)
+        let look = crate::theme::current().look();
+        let black = look.black;
+        assert_eq!(display::desk_pixel(w / 2, h - 20), Some(look.taskbar.bg), "the taskbar's face");
         assert_eq!(display::desk_pixel(w / 2, h / 2), Some(black), "the desktop is black (D-019)");
 
         // A picture as wallpaper, tiled: the screen shows its pixels; a bad path is black.
