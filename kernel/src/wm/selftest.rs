@@ -658,17 +658,17 @@ pub fn wallpaper() {
     assert_eq!(problem("/big.bmp", &big), "/big.bmp: 5000x3000 is too large (at most 4096x4096); the desktop is black");
 
     // a path that is not there (read only: fine on real PCs too)
-    let missing = check("/no such folder/sunset.bmp", 1024, 768).err().expect("missing");
+    let missing = check("/no such folder/sunset.bmp").err().expect("missing");
     assert_eq!(missing, Error::NotFound);
     assert_eq!(problem("/no such folder/sunset.bmp", &missing), "/no such folder/sunset.bmp: not found; the desktop is black");
-    assert_eq!(check("/", 1024, 768).err(), Some(Error::Folder));
+    assert_eq!(check("/").err(), Some(Error::Folder));
 
     // the sample pictures (the test image is fresh, so they are there)
     #[cfg(feature = "qemu-test")]
     {
         for name in ["sunset", "aurora", "sea"] {
             let path = alloc::format!("/pictures/wallpapers/{name}.bmp");
-            assert_eq!(check(&path, 1920, 1080), Ok((1280, 720)), "{path}");
+            assert_eq!(check(&path), Ok((1280, 720)), "{path}");
         }
         let p = super::wallpaper::prepare("/pictures/wallpapers/sunset.bmp", Mode::Fit, 160, 120, black).expect("prepare");
         assert_eq!((p.width, p.height), (160, 120));
@@ -840,7 +840,67 @@ mod live {
     }
 
     fn row_with(slot: usize, text: &str) -> bool {
-        (0..60).any(|row| console::row_text(slot, row).is_some_and(|r| r.contains(text)))
+        rows_with(slot, text) > 0
+    }
+
+    fn rows_with(slot: usize, text: &str) -> usize {
+        (0..60).filter(|&row| console::row_text(slot, row).is_some_and(|r| r.contains(text))).count()
+    }
+
+    /// Takes heap memory until no free block holds `bytes` beside the pictures' reserve
+    /// (`picture::fits(bytes)` is false), leaving pieces of about 1 MiB for everything else.
+    fn ballast(bytes: usize) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
+        let mut taken: alloc::vec::Vec<alloc::vec::Vec<u8>> = crate::heap::try_with_capacity(256).expect("room for the list");
+        while crate::picture::fits(bytes) && taken.len() < 256 {
+            let largest = crate::heap::largest_free();
+            taken.push(crate::heap::try_with_capacity(largest - (1 << 20)).expect("the largest free block"));
+        }
+        assert!(!crate::picture::fits(bytes), "the ballast leaves no room for {bytes} bytes");
+        taken
+    }
+
+    /// Runs `theme wallpaper` in the terminal at `slot` (cleared first) and waits for its end.
+    fn ask_wallpaper(wm: &mut Manager, slot: usize, mark: &str) {
+        type_text("clear\n");
+        until(wm, "the terminal cleared", |_| !row_with(slot, "theme wallpaper"));
+        type_text("theme wallpaper\n");
+        type_text(&alloc::format!("print {mark}\n"));
+        until(wm, "theme wallpaper's answer", |_| rows_with(slot, mark) >= 2);
+    }
+
+    /// `theme wallpaper` in a terminal says what the desktop's manager made of the picture
+    /// (B-014), both ways: black for memory, although the picture alone would fit (the screen-
+    /// sized copy does not), and shown, although the memory left now would not hold it again.
+    /// `screen` is the screen-sized copy's bytes.
+    fn wallpaper_reasons(wm: &mut Manager, slot: usize, screen: usize) {
+        use super::super::wallpaper::result;
+        use crate::picture::Error;
+        let before = crate::theme::current();
+        let mut t = before;
+        t.set("wallpaper", &["/pictures/colors.bmp"]).unwrap();
+        t.set("wallpaper.mode", &["tile"]).unwrap();
+        let taken = ballast(screen);
+        crate::theme::apply(t);
+        until(wm, "the manager's wallpaper", |_| result(t.wallpaper, t.wallpaper_mode).is_some());
+        assert_eq!(result(t.wallpaper, t.wallpaper_mode), Some(Some(Error::Memory(screen))));
+        ask_wallpaper(wm, slot, "end1");
+        // (the line is wider than the window and wraps after 80 characters)
+        let reason = alloc::format!("/pictures/colors.bmp: not enough memory (needs {} KiB in one piece); the", screen.div_ceil(1024));
+        assert!(row_with(slot, &reason), "the manager's reason in the terminal");
+        drop(taken);
+        // made again without the ballast: shown; then the memory runs short
+        t.set("wallpaper.mode", &["center"]).unwrap();
+        crate::theme::apply(t);
+        until(wm, "the picture shown", |_| result(t.wallpaper, t.wallpaper_mode) == Some(None));
+        let taken = ballast(screen);
+        ask_wallpaper(wm, slot, "end2");
+        assert!(row_with(slot, "wallpaper /pictures/colors.bmp"));
+        assert!(!row_with(slot, "the desktop is black"), "shown: no reason given");
+        drop(taken);
+        crate::theme::apply(before);
+        until(wm, "the wallpaper put back", |_| result(before.wallpaper, before.wallpaper_mode).is_some());
+        type_text("clear\n");
+        until(wm, "the terminal cleared", |_| !row_with(slot, "theme wallpaper"));
     }
 
     /// Starts the real desktop from text mode, opens a terminal and types in it, moves and
@@ -899,6 +959,7 @@ mod live {
             assert_eq!(display::desk_pixel(x, y), wm.back_pixel(x, y), "window pixel {x},{y}");
         }
         assert_eq!(console::screen_size(slot), Some((80, 25)), "the screen is the client's size");
+        wallpaper_reasons(&mut wm, slot, w * h * 4);
 
         // The mouse: drag the title bar by (+64, +32), then close with the X button.
         if mouse::status() == mouse::Status::Found {

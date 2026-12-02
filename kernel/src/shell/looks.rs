@@ -6,7 +6,8 @@ use crate::input::{self, Key};
 use crate::theme::{self, Theme, ITEMS, OPTIONS, PRESETS};
 use crate::vga::Color;
 use crate::viewer::Viewer;
-use crate::{console, pit};
+use crate::wm::wallpaper;
+use crate::{console, pit, task};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -251,12 +252,40 @@ fn list_theme(out: &mut dyn Write, look: &Theme) -> CmdResult {
     Ok(())
 }
 
-/// Why the wallpaper picture would leave the desktop black, if it would (`theme wallpaper`).
-fn wallpaper_problem(look: &Theme) -> Option<String> {
+/// Why the wallpaper picture would leave the desktop black, if it would: it is read and its
+/// memory counted as the desktop's manager does before decoding it (`wallpaper::check`).
+fn wallpaper_check(look: &Theme) -> Option<String> {
     let path = look.wallpaper.path()?;
-    // on the desktop the screen's size is known; elsewhere only the picture is counted
-    let (w, h) = if crate::wm::is_running() { display::area_px() } else { (0, 0) };
-    crate::wm::wallpaper::check(path, w, h).err().map(|e| crate::wm::wallpaper::problem(path, &e))
+    wallpaper::check(path).err().map(|e| wallpaper::problem(path, &e))
+}
+
+/// True on the windowed desktop, in any task but its manager: there the manager's result is
+/// the answer (`desktop_wallpaper`).
+fn manager_decides() -> bool {
+    crate::wm::is_running() && crate::desktop::manager() != Some(task::current())
+}
+
+/// On the windowed desktop: why its manager left the desktop black for `look`'s wallpaper
+/// (`Some(None)`: the picture shows, or there is none). The manager may still be making it (a
+/// big file takes seconds), so this waits for the result. `None` if there is none to wait for
+/// (see `manager_decides`), or none came: the setting changed again, Ctrl-C, or 30 s passed.
+fn desktop_wallpaper(look: &Theme) -> Option<Option<String>> {
+    let me = task::current();
+    let deadline = pit::uptime_ms().saturating_add(30_000);
+    while manager_decides() {
+        let now = theme::current();
+        if (now.wallpaper, now.wallpaper_mode) != (look.wallpaper, look.wallpaper_mode) {
+            return None;
+        }
+        if let Some(made) = wallpaper::result(look.wallpaper, look.wallpaper_mode) {
+            return Some(look.wallpaper.path().zip(made).map(|(path, e)| wallpaper::problem(path, &e)));
+        }
+        if pit::uptime_ms() > deadline || task::break_pending(me) || task::close_requested(me) {
+            return None;
+        }
+        pit::sleep_ms(20);
+    }
+    None
 }
 
 pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult {
@@ -280,7 +309,10 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
             let value = look.value(name).ok_or_else(|| CmdError::Message(format!("unknown setting: {name} (see 'theme')")))?;
             writeln!(out, "{name} {value}")?;
             if name.eq_ignore_ascii_case("wallpaper") {
-                if let Some(problem) = wallpaper_problem(&look) {
+                // on the desktop its manager's result; it is not read again while it may be
+                // reading it
+                let problem = if manager_decides() { desktop_wallpaper(&look).flatten() } else { wallpaper_check(&look) };
+                if let Some(problem) = problem {
                     writeln!(out, "{problem}")?;
                 }
             }
@@ -305,10 +337,8 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
     // Checked before the theme changes: the check reads the file, and so does the desktop's
     // manager as soon as it sees the new setting. Both check the free memory before reading,
     // so they must not read at the same time.
-    let problem = match a.pos.first() {
-        Some(n) if n.eq_ignore_ascii_case("wallpaper") || n.eq_ignore_ascii_case("wallpaper.mode") => wallpaper_problem(&look),
-        _ => None,
-    };
+    let about_wallpaper = matches!(a.pos.first(), Some(n) if n.eq_ignore_ascii_case("wallpaper") || n.eq_ignore_ascii_case("wallpaper.mode"));
+    let checked = if about_wallpaper { wallpaper_check(&look) } else { None };
     theme::apply(look);
     if a.has('n') {
         writeln!(out, "Now {changed} (not saved)")?;
@@ -316,6 +346,9 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
         theme::save()?;
         writeln!(out, "Now {changed} (saved)")?;
     }
+    // On the desktop what its manager made of it is the answer: only it knows what fits beside
+    // the desktop's own buffers.
+    let problem = if about_wallpaper { desktop_wallpaper(&look).unwrap_or(checked) } else { None };
     if let Some(problem) = problem {
         writeln!(out, "{problem}")?;
     }

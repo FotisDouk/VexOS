@@ -73,21 +73,27 @@ fn read(path: &str) -> Result<Vec<u8>, Error> {
     fs::with(|fs| fs.read(path)).map_err(fs_error)
 }
 
-/// Reads the file at `path` (absolute) and checks that it is a picture that can be read, without
-/// decoding it: its size and depth.
-pub fn probe(path: &str) -> Result<bmp::Header, Error> {
-    let data = read(path)?;
-    bmp::probe(&data).map_err(Error::Bmp)
-}
-
-/// Reads and decodes the picture at `path` (absolute). Any file is tried, whatever its name.
-pub fn load(path: &str) -> Result<Image, Error> {
+/// Reads the file at `path` (absolute) and checks its header, and that its decoded pixels fit
+/// beside the file: everything `load` does before decoding.
+fn read_checked(path: &str) -> Result<(Vec<u8>, bmp::Header), Error> {
     let data = read(path)?;
     let header = bmp::probe(&data).map_err(Error::Bmp)?;
     let bytes = header.pixel_bytes() as usize;
     if !fits(bytes) {
         return Err(Error::Memory(bytes));
     }
+    Ok((data, header))
+}
+
+/// Whether `load` would get as far as decoding the picture at `path` (absolute) now: the same
+/// reading and memory checks, without decoding. Returns its header (size and depth).
+pub fn probe(path: &str) -> Result<bmp::Header, Error> {
+    read_checked(path).map(|(_, header)| header)
+}
+
+/// Reads and decodes the picture at `path` (absolute). Any file is tried, whatever its name.
+pub fn load(path: &str) -> Result<Image, Error> {
+    let (data, _) = read_checked(path)?;
     bmp::decode(&data).map_err(Error::Bmp)
 }
 

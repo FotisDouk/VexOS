@@ -187,11 +187,17 @@ samples come with the system, 1280x720 each, in /pictures/wallpapers:
 sunset.bmp (mountains at sunset), aurora.bmp (northern lights over a
 lake) and sea.bmp (the open sea under a blue sky). Any BMP that 'gview'
 shows works. The picture is read and scaled once, when the desktop
-starts or the setting or the screen size changes, and needs memory for
-the picture plus 4 bytes per screen pixel. If it cannot be shown (not
-there, not a picture, too large, not enough memory) the setting is kept,
-the desktop is black, and 'theme wallpaper' says why, e.g.
+starts or the setting or the screen size changes. That needs memory for
+the file and the picture (4 bytes a pixel) at once, then for the picture
+and a copy at screen size (4 bytes a screen pixel), beside what the
+desktop already holds. If it cannot be shown (not there, not a picture,
+too large, not enough memory) the setting is kept, the desktop is black,
+and 'theme wallpaper' says why, e.g.
   /pictures/x.bmp: not found; the desktop is black
+On the desktop 'theme wallpaper' reports what the desktop did (after a
+change it waits until a big picture is read). In the shell it checks
+the picture alone: whether it also fits beside the desktop's own memory
+is known once the desktop runs.
 A preset sets the wallpaper back to none.
 
 Presets: classic (light gray windows with navy title bars, light gray

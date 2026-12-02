@@ -209,6 +209,8 @@ impl Manager {
         super::set_modal(false);
         while super::next_input().is_some() || super::next_request().is_some() {}
         crate::desktop::enter(me, true);
+        // no wallpaper result from an earlier session (the first step makes it)
+        super::wallpaper::forget();
         super::RUNNING.store(true, Ordering::Release);
         task::set_foreground(me);
         task::rename(me, "desktop");
@@ -438,6 +440,7 @@ impl Manager {
     pub fn leave(mut self) {
         self.close_all();
         super::RUNNING.store(false, Ordering::Release);
+        super::wallpaper::forget();
         super::set_modal(false);
         super::AREA.store(0, Ordering::Release);
         task::set_priority(self.me, task::Priority::Normal);

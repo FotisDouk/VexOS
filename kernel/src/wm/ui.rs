@@ -1403,12 +1403,19 @@ impl Ui {
         }
         self.wall_key = Some(key);
         self.wall = None;
+        // `theme wallpaper` waits for this result instead of judging the memory itself
+        picture::forget();
+        let mut problem = None;
         if let Some(path) = key.wallpaper.path() {
             match picture::prepare(path, key.mode, key.width, key.height, key.black) {
                 Ok(p) => self.wall = Some(p),
-                Err(e) => crate::println!("wallpaper: {}", picture::problem(path, &e)),
+                Err(e) => {
+                    crate::println!("wallpaper: {}", picture::problem(path, &e));
+                    problem = Some(e);
+                }
             }
         }
+        picture::made(key.wallpaper, key.mode, problem);
         desk.damage_all();
     }
 

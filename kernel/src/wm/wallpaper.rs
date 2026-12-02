@@ -8,9 +8,14 @@
 //! (`picture::fits`); one that does not fit is refused with a message and the desktop stays
 //! black. `ui.rs` makes it again when the setting or the screen size changes, and drops it when
 //! the desktop ends.
+//!
+//! Only the manager knows whether a picture fits beside everything the desktop holds, so it
+//! records what it made of the setting (`made`), and `theme wallpaper` on the desktop reports
+//! that (`result`) rather than judging the memory itself.
 
 use crate::heap;
 use crate::picture::{self, Error};
+use crate::sync::SpinLock;
 use crate::theme::{Wallpaper, WallpaperMode};
 use alloc::vec::Vec;
 use bmp::Image;
@@ -60,21 +65,45 @@ pub fn prepare(path: &str, mode: WallpaperMode, width: usize, height: usize, bg:
     scale(&image, mode, width, height, bg, picture::fits)
 }
 
-/// Whether the picture at `path` (absolute) can be the wallpaper on a `width` x `height` screen
-/// (0 x 0 when the desktop's size is not known yet): it is read and its header checked, and the
-/// memory for the decoded picture and the screen-sized copy is counted. Returns the picture's
-/// size. `theme wallpaper` uses it to say at once why a picture would leave the desktop black.
-pub fn check(path: &str, width: usize, height: usize) -> Result<(u32, u32), Error> {
+/// Whether the picture at `path` (absolute) can be read and decoded now: the same reading and
+/// memory checks as `picture::load` (the decoded pixels counted while the file is held),
+/// without decoding. Returns its size. `theme wallpaper` runs it before a new setting takes
+/// effect, so it never reads the file while the manager does. Off the desktop its answer is
+/// the message; on the desktop the manager's own result is (`result`), as only the manager
+/// knows what fits beside the desktop's buffers.
+pub fn check(path: &str) -> Result<(u32, u32), Error> {
     let header = picture::probe(path)?;
-    let decoded = header.pixel_bytes() as usize;
-    if !picture::fits(decoded) {
-        return Err(Error::Memory(decoded));
-    }
-    let screen = width.saturating_mul(height).saturating_mul(4);
-    if !picture::fits(screen) {
-        return Err(Error::Memory(screen));
-    }
     Ok((header.width, header.height))
+}
+
+/// What the manager made of a setting: the picture shown, or why not (`None` for no picture).
+struct Made {
+    wallpaper: Wallpaper,
+    mode: WallpaperMode,
+    problem: Option<Error>,
+}
+
+/// The manager's last result; `None` while it makes a picture, and while no desktop runs.
+static MADE: SpinLock<Option<Made>> = SpinLock::new(None);
+
+/// The manager starts making the wallpaper (or the desktop starts or ends): no result yet.
+pub fn forget() {
+    // dropped after the lock: the old result may hold a string
+    let old = MADE.lock().take();
+    drop(old);
+}
+
+/// The manager made the wallpaper for this setting: `problem` is why it is not shown.
+pub fn made(wallpaper: Wallpaper, mode: WallpaperMode, problem: Option<Error>) {
+    let old = MADE.lock().replace(Made { wallpaper, mode, problem });
+    drop(old);
+}
+
+/// What the manager made of this setting, if it has made it: `Some(None)` shown (or no
+/// picture), `Some(Some(why))` the desktop is black; `None` not made yet.
+pub fn result(wallpaper: Wallpaper, mode: WallpaperMode) -> Option<Option<Error>> {
+    let made = MADE.lock();
+    made.as_ref().filter(|m| m.wallpaper == wallpaper && m.mode == mode).map(|m| m.problem.clone())
 }
 
 /// The line that says why a wallpaper is not shown: `/x.bmp: not found; the desktop is black`.
