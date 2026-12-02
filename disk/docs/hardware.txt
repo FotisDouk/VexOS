@@ -203,7 +203,11 @@ The system only uses the disk it booted from. Two ways to reach it:
               disk access may be lost and the uptime clock loses time
               (the date and time do not: they come from the RTC). A
               key that is still waiting in the keyboard controller
-              when the call ends is read right after it.
+              when the call ends is read right after it. Shift, Ctrl
+              and Alt are never lost: the system tells the BIOS which
+              are held (BIOS data area 0x417, 0x418, 0x496) and reads
+              back what changed, so one let go during a disk access
+              does not stay held.
 'disks' and 'df' show which is used.
 
 Power

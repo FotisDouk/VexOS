@@ -95,7 +95,11 @@ pub fn call(vector: u8, regs: Regs) -> Regs {
             },
         );
         let trampoline: extern "sysv64" fn() = core::mem::transmute(BIOSCALL_ADDR);
+        // Keys pressed during the call go to the BIOS; it keeps the modifier keys' state for us.
+        let keys = crate::keyboard::bios_enter();
         trampoline();
+        // Before the bytes `poll_pending` reads, which came after the ones the BIOS took.
+        crate::keyboard::bios_leave(keys);
         // Pick up what the PIC reset may have hidden (see `keyboard::poll_pending`).
         crate::keyboard::poll_pending();
         read_volatile(&raw const (*block).regs)

@@ -40,6 +40,7 @@ pub fn run() {
     check("heap large allocation", heap_large);
     check("allocations that may fail", heap_fallible);
     check("keyboard scancode decoding", keyboard_decoding);
+    check("modifier keys across BIOS calls", keyboard_modifiers);
     check("serial input decoding", serial_decoding);
     check("console view", console_view);
     check("mouse packets and events", mouse_events);
@@ -112,6 +113,8 @@ pub fn run() {
     check("BIOS disk read", bios_disk_read);
     #[cfg(feature = "qemu-test")]
     check("keyboard byte survives a BIOS call", key_byte_after_bios_call);
+    #[cfg(feature = "qemu-test")]
+    check("the BIOS keeps the modifier keys", modifiers_through_bios_call);
     check("file system on a RAM disk", ram_disk_fs);
     #[cfg(feature = "qemu-test")]
     check("boot disk write and read back", boot_disk_write);
@@ -1574,6 +1577,39 @@ fn key_byte_after_bios_call() {
     assert_eq!(status & 1, 0, "the controller still holds a byte");
 }
 
+/// The BIOS is told the modifier keys before a call, and leaves them alone if it sees no key;
+/// a release its keyboard handler took (simulated in the flags) is queued for the decoder.
+#[cfg(feature = "qemu-test")]
+fn modifiers_through_bios_call() {
+    use crate::bios::{self, Regs};
+    use crate::keyboard;
+    use core::ptr::{read_volatile, write_volatile};
+    const LEFT_ALT: u8 = 1 << 1; // in 0x418
+    let was_on = cpu::interrupts_enabled();
+    cpu::cli();
+    while keyboard::pop_scancode().is_some() {}
+    keyboard::scancode_in(0x38); // left Alt down, as the IRQ would queue it
+    bios::call(0x10, Regs { eax: 0x0F00, ..Default::default() }); // INT 10h: get video mode
+    let kept = unsafe { read_volatile(0x418 as *const u8) } & LEFT_ALT != 0;
+    let told = keyboard::bios_enter();
+    // As the BIOS's handler does when Alt goes up during a call.
+    unsafe { write_volatile(0x418 as *mut u8, read_volatile(0x418 as *const u8) & !LEFT_ALT) };
+    keyboard::bios_leave(told);
+    let mut queued = [0u8; 4];
+    let mut n = 0;
+    while let Some(code) = keyboard::pop_scancode() {
+        if n < queued.len() {
+            queued[n] = code;
+        }
+        n += 1;
+    }
+    if was_on {
+        cpu::sti();
+    }
+    assert!(kept, "the BIOS was not told that Alt is held");
+    assert_eq!(&queued[..n.min(4)], &[0x38, 0xB8], "Alt's release was not queued");
+}
+
 fn bios_disk_read() {
     let drive = boot_info::get().expect("no BootInfo").boot_drive as u8;
     let mut disk = BiosDisk::open(drive).expect("INT 13h extensions not available for the boot drive");
@@ -1692,6 +1728,58 @@ fn scancodes(d: &mut Decoder, codes: &[u8]) -> Vec<Key> {
     codes.iter().filter_map(|&c| d.feed(c)).collect()
 }
 
+/// The modifier keys followed on the IRQ side, the BIOS data area's flags, and the scancodes that
+/// catch the decoder up with what the BIOS saw during a call.
+fn keyboard_modifiers() {
+    use crate::keyboard::{fixups, from_bda, to_bda, Modifiers, L_ALT, L_CTRL, L_SHIFT, R_ALT, R_CTRL, R_SHIFT};
+    let after = |codes: &[u8]| {
+        let mut m = Modifiers::default();
+        for &c in codes {
+            m.feed(c);
+        }
+        m
+    };
+    assert_eq!(after(&[0x38]).held, L_ALT, "left alt");
+    assert_eq!(after(&[0xE0, 0x38]).held, R_ALT, "right alt");
+    assert_eq!(after(&[0x38, 0xE0, 0x38, 0xE0, 0xB8]).held, L_ALT, "right alt up, left still down");
+    assert_eq!(after(&[0x1D, 0xE0, 0x1D, 0x9D]).held, R_CTRL, "ctrl");
+    assert_eq!(after(&[0x2A, 0x36, 0xAA]).held, R_SHIFT, "shift");
+    assert_eq!(after(&[0xE0, 0x2A, 0xE0, 0x37, 0xE0, 0xB7, 0xE0, 0xAA]).held, 0, "fake shifts around PrtSc");
+    assert_eq!(after(&[0x1D, 0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5]).held, L_CTRL, "pause is skipped");
+    assert!(after(&[0x2E, 0xE0]).e0, "E0 waiting");
+    assert!(!after(&[0xE0, 0x48]).e0, "E0 used");
+
+    let m = after(&[0x2A, 0x1D, 0xE0, 0x38, 0xE0]);
+    assert_eq!(m.held, L_SHIFT | L_CTRL | R_ALT, "mixed");
+    let flags = to_bda(m, [0xFC, 0xFC, 0xF1]);
+    assert_eq!(flags, [0xF2, 0xFD, 0xFA], "flags written (either-side bits cleared, others kept)");
+    assert_eq!(from_bda(flags), m, "flags read back");
+
+    let fix = |told: Modifiers, seen: Modifiers| {
+        let mut v = Vec::new();
+        fixups(told, seen, |b| v.push(b));
+        v
+    };
+    let (none, alt) = (Modifiers::default(), after(&[0x38]));
+    assert_eq!(fix(alt, alt), [], "the BIOS saw no modifier key");
+    assert_eq!(fix(alt, none), [0xB8], "alt let go during the call");
+    assert_eq!(fix(none, after(&[0xE0, 0x1D])), [0xE0, 0x1D], "right ctrl pressed during the call");
+    assert_eq!(fix(after(&[0x38, 0xE0]), alt), [0xAA], "our E0's next byte went to the BIOS");
+    assert_eq!(fix(after(&[0xE0, 0x38, 0xE0]), none), [0xAA, 0xE0, 0xB8], "and it was right alt's release");
+    assert_eq!(fix(none, after(&[0xE0])), [0xE0], "the BIOS read an E0 last");
+
+    // The decoder catches up: Alt held, its release went to the BIOS.
+    let mut d = Decoder::new();
+    assert_eq!(scancodes(&mut d, &[0x38]), [], "alt down");
+    assert_eq!(scancodes(&mut d, &fix(alt, none)), [], "fixups give no key");
+    assert!(!d.alt_held(), "alt still held after the fixups");
+    assert_eq!(scancodes(&mut d, &[0x23]), [Key::Char(b'h')], "plain h after");
+    // An E0 whose next byte went to the BIOS does not change the next key.
+    assert_eq!(scancodes(&mut d, &[0xE0]), [], "E0");
+    assert_eq!(scancodes(&mut d, &fix(after(&[0xE0]), none)), [], "E0 closed");
+    assert_eq!(scancodes(&mut d, &[0x4D]), [Key::Char(b'6')], "keypad 6, not Right");
+}
+
 /// Feeds serial bytes, collecting every key (including a second key left pending).
 fn serial_keys(d: &mut SerialDecoder, bytes: &[u8]) -> Vec<Key> {
     let mut keys = Vec::new();
@@ -1719,6 +1807,8 @@ fn keyboard_decoding() {
     assert!(d.alt_held());
     assert_eq!(scancodes(&mut d, &[0xE0, 0xB8, 0x23]), [Key::Char(b'h')], "alt released");
     assert!(!d.alt_held());
+    assert_eq!(scancodes(&mut d, &[0x38, 0xE0, 0x38, 0xE0, 0xB8, 0x23, 0xB8]), [Key::Alt(b'h')], "left alt outlasts right alt");
+    assert_eq!(scancodes(&mut d, &[0x1D, 0xE0, 0x1D, 0x9D, 0x2E, 0xE0, 0x9D]), [Key::Ctrl(b'c')], "right ctrl outlasts left ctrl");
     // Combos: F keys, Win, Menu, and named keys with Ctrl, Alt or Win held.
     assert_eq!(scancodes(&mut d, &[0x3B, 0xBB]), [Key::Combo { key: Named::F(1), mods: 0 }], "F1");
     assert_eq!(
