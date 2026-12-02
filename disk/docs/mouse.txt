@@ -47,7 +47,8 @@ paint started from the shell) takes it away.
   the left and right edges, up-down on the top and bottom edges, and
   diagonal on the corners. It never leaves pixels behind when windows move
   under it.
-'display' and 'theme' changes keep the pointer inside the new screen.
+'display' and 'theme' changes keep the pointer inside the new screen,
+at once: 'mouse' shows the new position before the mouse moves again.
 
 The pointer's position is one for the whole screen. In a graphics mode
 one mouse count is one pixel, and the pointer stays inside the text area

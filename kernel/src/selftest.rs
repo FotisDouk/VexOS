@@ -1301,6 +1301,13 @@ fn mouse_events() {
     assert_eq!((t.x, t.y), (639, 0), "clamped at the edges");
     t.clamp((100, 50));
     assert_eq!((t.x, t.y), (99, 0), "clamped to a smaller area");
+    // A smaller screen: the position follows the area at once, not at the next packet, even
+    // when the area changes a moment after the mode (the desktop's area).
+    let (mut t, mut seen) = (Tracker { x: 1000, y: 700, buttons: 0 }, (1024, 768));
+    t.follow((1024, 768), &mut seen);
+    assert_eq!((t.x, t.y), (1000, 700), "the same area: kept");
+    t.follow((800, 600), &mut seen);
+    assert_eq!((t.x, t.y, seen), (799, 599, (800, 600)), "a smaller area: clamped");
     // A fast move and many small ones end at the same place.
     let (mut fast, mut slow) = (Tracker::new(), Tracker::new());
     fast.apply(Packet { buttons: 0, dx: 200, dy: -100, dz: 0 }, area, &mut out);

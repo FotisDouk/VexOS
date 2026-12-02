@@ -562,6 +562,17 @@ impl Tracker {
         self.y = self.y.clamp(0, (h as i32 - 1).max(0));
     }
 
+    /// Clamps the position into `area` if it is not the area last seen (`seen`, updated): a
+    /// new display mode, or the desktop's area once it has caught up with one. Follows the area
+    /// itself, not the display's generation, because the desktop's area changes a moment after
+    /// the mode does.
+    pub fn follow(&mut self, area: (usize, usize), seen: &mut (usize, usize)) {
+        if *seen != area {
+            *seen = area;
+            self.clamp(area);
+        }
+    }
+
     /// Applies one packet in an area of `w` x `h`: a `Move` (if it moved), a `Wheel` (if the
     /// wheel turned), then a `Down` or `Up` for each button that changed. Returns how many of
     /// `out` it filled (at most 5).
@@ -715,11 +726,12 @@ struct State {
     capture: Option<usize>,
     /// The mouse was used since the last key press: the pointer may show.
     shown: bool,
-    generation: u64,
+    /// The area the position was last clamped to (`Tracker::follow`).
+    area: (usize, usize),
 }
 
 static STATE: SpinLock<State> =
-    SpinLock::new(State { tracker: Tracker::new(), capture: None, shown: false, generation: u64::MAX });
+    SpinLock::new(State { tracker: Tracker::new(), capture: None, shown: false, area: (0, 0) });
 
 /// What `poll` needs to know about the screen, read before taking the state lock.
 struct Context {
@@ -729,7 +741,6 @@ struct Context {
     bar_row: usize,
     cell_px: (usize, usize),
     area: (usize, usize),
-    generation: u64,
 }
 
 impl Context {
@@ -741,7 +752,6 @@ impl Context {
             bar_row: crate::console::bar_row(),
             cell_px: display::cell_px(),
             area: crate::wm::area().unwrap_or_else(display::area_px),
-            generation: display::generation(),
         }
     }
 
@@ -769,10 +779,8 @@ pub fn poll(mut deliver: impl FnMut(usize, Event)) {
     let mut n = 0;
     {
         let mut state = STATE.lock();
-        if state.generation != ctx.generation {
-            state.generation = ctx.generation;
-            state.tracker.clamp(ctx.area);
-        }
+        let State { tracker, area, .. } = &mut *state;
+        tracker.follow(ctx.area, area);
         for _ in 0..8 {
             let Some(bytes) = pop_packet() else { break };
             if !working() {
