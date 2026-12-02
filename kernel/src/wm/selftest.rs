@@ -191,6 +191,16 @@ pub fn focus_and_order() {
     desk.remove(a);
     assert_eq!((desk.focused, ids(&desk)), (Some(c), vec![b, c]));
     assert!(desk.by_task(102).is_none() && desk.by_task(103) == Some(b));
+    // An app's own size for a window already open at the default: same corner, its grid.
+    let before = desk.get(c).unwrap().normal;
+    desk.set_grid(c, (80, 24));
+    let w = desk.get(c).unwrap();
+    assert_eq!((w.normal.x, w.normal.y, w.normal.w, w.frame(&m).grid(&m)), (before.x, before.y, before.w, (80, 24)));
+    assert_eq!(desk.grids.last().copied(), Some((4, 80, 24)));
+    desk.toggle_maximise(c);
+    desk.set_grid(c, (40, 12));
+    assert_eq!(desk.get(c).unwrap().place, Placement::Maximised, "a maximised window keeps its size");
+    desk.toggle_maximise(c);
     // A window bigger than the work area opens at the work area's size.
     let big = desk.open(5, 105, "big", (500, 500));
     let w = desk.get(big).unwrap();

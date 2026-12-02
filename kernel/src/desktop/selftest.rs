@@ -145,7 +145,7 @@ pub fn editor_save_as() {
 
 #[cfg(feature = "qemu-test")]
 mod live {
-    use super::super::launch::{launch, Launch};
+    use super::super::launch::{launch, Launch, FILES_GRID};
     use crate::wm::run::Manager;
     use crate::{console, fs, keyboard, pit, task};
     use alloc::string::String;
@@ -272,6 +272,7 @@ mod live {
         type_text("start /pictures\n");
         let files = window_named(&mut wm, "/pictures - Files", term);
         until(&mut wm, "the Files grid", |_| rows_with(files, "FILES  /pictures") == 1);
+        until(&mut wm, "the Files window's own size", |_| console::screen_size(files) == Some(FILES_GRID));
         scancodes(&[0x0E, 0x8E]); // Backspace: the folder above
         until(&mut wm, "the folder above", |_| task::name_of(files) == "/ - Files");
         until(&mut wm, "the grid of /", |_| rows_with(files, "FILES  / ") == 1);
@@ -294,7 +295,8 @@ mod live {
 
         // Files from the Start menu (Documents is /desktop); errors are one line.
         launch(Launch::Files(String::from("/desktop"))).ok().expect("a Files window");
-        window_named(&mut wm, "/desktop - Files", term);
+        let files = window_named(&mut wm, "/desktop - Files", term);
+        until(&mut wm, "the Files window's own size", |_| console::screen_size(files) == Some(FILES_GRID));
         close_focused(&mut wm, 1);
         assert!(launch(Launch::Files(String::from(NAME))).is_err(), "a file is not a folder");
         assert!(launch(Launch::Open(String::from("/no-such-file"))).is_err());

@@ -68,10 +68,11 @@ pub fn set_modal(on: bool) {
 /// Something for the manager to do, from any task.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
-    /// Show task `slot` in a window (opening one if it has none) and focus it.
-    Show(usize),
+    /// Show task `slot` in a window (opening one if it has none) and focus it. With a grid
+    /// (columns, rows), sent right after spawning the task, its client gets that size instead
+    /// of `DEFAULT_GRID` (also if the manager already opened the window at the default).
+    Show(usize, Option<(usize, usize)>),
     /// Leave the desktop (asks first if windows are open): the Start menu's entry.
-    #[allow(dead_code)]
     Leave,
 }
 
@@ -504,6 +505,20 @@ impl Desk {
     pub fn toggle_place(&mut self, id: u32, place: Placement) {
         let now = self.get(id).map(|w| w.place);
         self.set_place(id, if now == Some(place) { Placement::Normal } else { place });
+    }
+
+    /// Gives a normal, unminimised text window a client of `grid` cells (cut to fit), keeping
+    /// its top-left corner: the size an app asked for when its window was already open.
+    pub fn set_grid(&mut self, id: u32, grid: (usize, usize)) {
+        let Some(w) = self.get(id) else { return };
+        if w.place != Placement::Normal || w.minimised || !w.cells {
+            return;
+        }
+        let (x, y) = (w.normal.x, w.normal.y);
+        let (cw, ch) = self.m.text_size(self.fit_grid(grid));
+        let (cw, ch) = geom::fit_size(&self.m, cw, ch, true);
+        let r = geom::clamp_move(&self.m, Rect::new(x, y, cw, ch));
+        self.set_normal(id, r);
     }
 
     /// Gives a normal window a new rectangle (moving or resizing it).

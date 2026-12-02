@@ -269,15 +269,21 @@ impl Manager {
 
     fn request(&mut self, r: Request) {
         match r {
-            Request::Show(slot) if slot == self.me => self.desk.focus(None),
-            Request::Show(slot) => {
+            Request::Show(slot, _) if slot == self.me => self.desk.focus(None),
+            Request::Show(slot, grid) => {
                 if !task::is_alive(slot) {
                     return;
                 }
                 let task = task::id_of(slot);
                 let id = match self.desk.by_task(task) {
-                    Some(id) => id,
-                    None => self.open(slot, task),
+                    // `follow_tasks` may have opened it already, at the default size.
+                    Some(id) => {
+                        if let Some(grid) = grid {
+                            self.desk.set_grid(id, grid);
+                        }
+                        id
+                    }
+                    None => self.open(slot, task, grid.unwrap_or(DEFAULT_GRID)),
                 };
                 self.desk.focus(Some(id));
             }
@@ -285,9 +291,8 @@ impl Manager {
         }
     }
 
-    fn open(&mut self, slot: usize, task: u32) -> u32 {
-        let id = self.desk.open(slot, task, &task::name_of(slot), DEFAULT_GRID);
-        id
+    fn open(&mut self, slot: usize, task: u32, grid: (usize, usize)) -> u32 {
+        self.desk.open(slot, task, &task::name_of(slot), grid)
     }
 
     // --- Keys ---
@@ -695,7 +700,7 @@ impl Manager {
         let me = self.me;
         for t in tasks.iter().filter(|t| t.slot != me && t.state != task::State::Dead) {
             if self.desk.by_task(t.id).is_none() {
-                self.open(t.slot, t.id);
+                self.open(t.slot, t.id, DEFAULT_GRID);
             }
         }
         if pit::ticks() >= self.titles_due {

@@ -14,7 +14,7 @@
 //! close button closes it.
 
 use super::home::{Action, Home, DESKTOP_DIR};
-use super::{layout, open, open_paint, open_terminal, request_switch};
+use super::{layout, open, open_paint, open_terminal, request_switch_sized};
 use crate::input::{self, Key};
 use crate::shell::CmdError;
 use crate::{console, fs, mouse, pit, task};
@@ -22,8 +22,6 @@ use alloc::format;
 use alloc::string::String;
 
 /// What `launch` opens.
-// The Start menu and the desktop icons use these (the self-tests until they are built).
-#[allow(dead_code)]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Launch {
     /// A terminal, starting in this folder.
@@ -44,7 +42,6 @@ pub enum Launch {
 /// Opens `what` in a new task and brings it to the front (on the windowed desktop: a new,
 /// focused window). Returns the task's slot. Errors (no such file, no free task, not enough
 /// memory) are one line, as a command's are.
-#[allow(dead_code)]
 pub fn launch(what: Launch) -> Result<usize, CmdError> {
     match what {
         Launch::Terminal(cwd) => open_terminal(&cwd),
@@ -74,10 +71,19 @@ pub fn in_window() -> bool {
 /// Runs `f` as a new task called `name` and brings it to the front (a new window on the
 /// windowed desktop).
 pub fn spawn_window(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, CmdError> {
+    spawn_sized(name, None, f)
+}
+
+/// `spawn_window` with a window of `grid` cells (columns, rows) instead of the default.
+fn spawn_sized(name: &str, grid: Option<(usize, usize)>, f: impl FnOnce() + Send + 'static) -> Result<usize, CmdError> {
     let slot = task::spawn(name, f)?;
-    request_switch(slot);
+    request_switch_sized(slot, grid);
     Ok(slot)
 }
+
+/// The Files window's size in cells, as the layouts ask: the home screen's grid is made for
+/// 80x24 (the text desktop's screen above its taskbar).
+pub const FILES_GRID: (usize, usize) = (80, 24);
 
 /// The last part of a path (the path itself for `/`).
 pub fn file_name(path: &str) -> &str {
@@ -85,7 +91,6 @@ pub fn file_name(path: &str) -> &str {
 }
 
 /// The folder a path is in.
-#[allow(dead_code)]
 fn folder_of(path: &str) -> String {
     kfs::resolve(path, "..")
 }
@@ -102,7 +107,7 @@ pub fn open_files(folder: &str) -> Result<usize, CmdError> {
         return Err(CmdError::Message(format!("{folder} is not a folder")));
     }
     let folder = String::from(folder);
-    spawn_window(&files_title(&folder), move || files(&folder))
+    spawn_sized(&files_title(&folder), Some(FILES_GRID), move || files(&folder))
 }
 
 /// The Files window's task: the icon grid of `folder` on this task's screen, with its keys and

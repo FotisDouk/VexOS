@@ -253,8 +253,14 @@ pub fn alt_released() {
 /// Asks the desktop to bring task `slot` to the front (on the windowed desktop: to show it in
 /// a window, focused).
 pub fn request_switch(slot: usize) {
+    request_switch_sized(slot, None);
+}
+
+/// `request_switch`, and on the windowed desktop a new window gets a client of `grid` cells
+/// (columns, rows) instead of the default.
+pub fn request_switch_sized(slot: usize, grid: Option<(usize, usize)>) {
     if is_windowed() {
-        crate::wm::request(crate::wm::Request::Show(slot));
+        crate::wm::request(crate::wm::Request::Show(slot, grid));
         return;
     }
     SWITCHER.lock().switch_to = Some(slot);
