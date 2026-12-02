@@ -1,5 +1,16 @@
-//! Boot-time checks of the CPU setup. They run on every boot, in QEMU and on real hardware.
-//! A failing check panics.
+//! The boot self-tests. Two kinds (see `run`):
+//! - `every_boot` checks test the machine: CPU faults, the timer, the clock, memory, program
+//!   memory, task switching, BIOS disk reads and ACPI. They run on every boot, also on real PCs,
+//!   only read, and must not depend on anything the user saved.
+//! - `test_only` checks test the code, which is the same on every PC, or write the disk or switch
+//!   the display. They run only in the test build (`cargo xtask test`).
+//!
+//! A check fails by panicking. In the test build that fails the run. On a user's PC the failure is
+//! reported in one line, the other checks are skipped and the boot carries on to the shell
+//! (`guard`); only a failure the system cannot safely go on from still stops it.
+
+mod guard;
+pub use guard::recover;
 
 use crate::input::{self, Key, Named, SerialDecoder, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use crate::paint;
@@ -29,100 +40,105 @@ const NON_CANONICAL_ADDR: u64 = 0x8000_0000_0000_0000;
 const VEC_GENERAL_PROTECTION: u64 = 13;
 const VEC_PAGE_FAULT: u64 = 14;
 
+/// Runs the checks in order. A new feature gets a `test_only` check, unless what it checks depends
+/// on the machine it runs on (then `every_boot`: read-only, asserting in the boot task only, and
+/// independent of the user's saved files and folders).
 pub fn run() {
-    check("breakpoint", breakpoint);
-    check("page fault is caught", page_fault);
-    check("general protection fault is caught", general_protection);
-    check("timer ticks", timer_ticks);
-    check("real-time clock", rtc_read);
-    check("calendar arithmetic", clock_math);
-    check("heap alloc and free", heap_alloc_free);
-    check("heap large allocation", heap_large);
-    check("allocations that may fail", heap_fallible);
-    check("keyboard scancode decoding", keyboard_decoding);
-    check("modifier keys across BIOS calls", keyboard_modifiers);
-    check("serial input decoding", serial_decoding);
-    check("console view", console_view);
-    check("mouse packets and events", mouse_events);
-    check("pictures", pictures);
-    check("picture viewers", viewers);
-    check("3D renderer matches the host", renderer_golden);
-    check("shell tokenizer", shell_tokenizer);
-    check("shell commands", shell_commands);
-    check("shell options", shell_options);
-    check("ACPI power-off info", acpi_power_info);
-    check("editor keys", editor_keys);
-    check("untitled editor and Save as", crate::desktop::selftest::untitled_editor);
+    every_boot("breakpoint", breakpoint);
+    every_boot("page fault is caught", page_fault);
+    every_boot("general protection fault is caught", general_protection);
     #[cfg(feature = "qemu-test")]
-    check("editor Save as writes", crate::desktop::selftest::editor_save_as);
-    check("hex editor keys", hex_editor_keys);
-    check("paint tools and keys", paint::selftest::tools);
-    check("paint panel layout", paint::selftest::panel_layout);
-    check("paint mouse", paint::selftest::mouse_use);
-    check("paint redraws only what changed", paint::selftest::redraw_spans);
-    check("paint zoom levels", paint::selftest::zoom_levels);
-    check("paint zoom mapping", paint::selftest::zoom_mapping);
-    check("paint reduced views average", paint::selftest::reduced_view_average);
-    check("paint zoom keys and panning", paint::selftest::zoom_keys_and_pan);
+    test_only("a failed check lets the boot go on", failed_check_recovers);
+    every_boot("timer ticks", timer_ticks);
+    every_boot("real-time clock", rtc_read);
+    test_only("calendar arithmetic", clock_math);
+    every_boot("heap alloc and free", heap_alloc_free);
+    every_boot("heap large allocation", heap_large);
+    every_boot("allocations that may fail", heap_fallible);
+    test_only("keyboard scancode decoding", keyboard_decoding);
+    test_only("modifier keys across BIOS calls", keyboard_modifiers);
+    test_only("serial input decoding", serial_decoding);
+    test_only("console view", console_view);
+    test_only("mouse packets and events", mouse_events);
+    test_only("pictures", pictures);
+    test_only("picture viewers", viewers);
+    test_only("3D renderer matches the host", renderer_golden);
+    test_only("shell tokenizer", shell_tokenizer);
+    test_only("shell commands", shell_commands);
+    test_only("shell options", shell_options);
+    every_boot("ACPI power-off info", acpi_power_info);
+    test_only("editor keys", editor_keys);
+    test_only("untitled editor and Save as", crate::desktop::selftest::untitled_editor);
     #[cfg(feature = "qemu-test")]
-    check("paint files", paint::selftest::files);
+    test_only("editor Save as writes", crate::desktop::selftest::editor_save_as);
+    test_only("hex editor keys", hex_editor_keys);
+    test_only("paint tools and keys", paint::selftest::tools);
+    test_only("paint panel layout", paint::selftest::panel_layout);
+    test_only("paint mouse", paint::selftest::mouse_use);
+    test_only("paint redraws only what changed", paint::selftest::redraw_spans);
+    test_only("paint zoom levels", paint::selftest::zoom_levels);
+    test_only("paint zoom mapping", paint::selftest::zoom_mapping);
+    test_only("paint reduced views average", paint::selftest::reduced_view_average);
+    test_only("paint zoom keys and panning", paint::selftest::zoom_keys_and_pan);
     #[cfg(feature = "qemu-test")]
-    check("paint a big canvas", paint::selftest::big_canvas);
+    test_only("paint files", paint::selftest::files);
     #[cfg(feature = "qemu-test")]
-    check("paint a 4096x4096 canvas", paint::selftest::zoom_4096);
-    check("assembly programs", programs);
+    test_only("paint a big canvas", paint::selftest::big_canvas);
     #[cfg(feature = "qemu-test")]
-    check("crashing program", program_crash);
-    check("tasks are preempted", tasks_preempted);
-    check("each task has its own screen", task_screens);
-    check("keys go to a task's own queue", task_input);
-    check("programs run at the same time", programs_concurrent);
-    check("closing a task stops its program", close_busy_program);
-    check("scheduler priorities and turns", task::check_scheduler);
-    check("how tasks end is kept until collected", task_exits);
-    check("the task table fills up", task_limit);
-    check("a full heap refuses a new task", task_no_memory);
-    check("system call arguments", syscall_args);
-    check("desktop home screen keys", desktop_home);
-    check("moving desktop icons", icon_layout);
-    check("desktop mouse clicks and drags", desktop_mouse);
-    check("taskbar click zones", taskbar_zones);
-    check("Alt+Tab switcher", switcher);
-    check("Alt+Tab list longer than the screen", switcher_list);
-    check("desktop commands outside the desktop", desktop_commands);
-    check("screens change size", screen_resize);
-    check("text drawn as pixels", glyph_drawing);
-    check("display mode names", display_names);
-    check("themes", theme_settings);
+    test_only("paint a 4096x4096 canvas", paint::selftest::zoom_4096);
+    every_boot("assembly programs", programs);
     #[cfg(feature = "qemu-test")]
-    check("graphics modes", display_modes);
+    test_only("crashing program", program_crash);
+    every_boot("tasks are preempted", tasks_preempted);
+    test_only("each task has its own screen", task_screens);
+    test_only("keys go to a task's own queue", task_input);
+    every_boot("programs run at the same time", programs_concurrent);
+    every_boot("closing a task stops its program", close_busy_program);
+    test_only("scheduler priorities and turns", task::check_scheduler);
+    test_only("how tasks end is kept until collected", task_exits);
+    test_only("the task table fills up", task_limit);
+    test_only("a full heap refuses a new task", task_no_memory);
+    test_only("system call arguments", syscall_args);
+    test_only("desktop home screen keys", desktop_home);
+    test_only("moving desktop icons", icon_layout);
+    test_only("desktop mouse clicks and drags", desktop_mouse);
+    test_only("taskbar click zones", taskbar_zones);
+    test_only("Alt+Tab switcher", switcher);
+    test_only("Alt+Tab list longer than the screen", switcher_list);
+    test_only("desktop commands outside the desktop", desktop_commands);
+    test_only("screens change size", screen_resize);
+    test_only("text drawn as pixels", glyph_drawing);
+    test_only("display mode names", display_names);
+    test_only("themes", theme_settings);
     #[cfg(feature = "qemu-test")]
-    check("pixels and the mouse pointer", pixel_surface);
-    check("window geometry", crate::wm::selftest::geometry);
-    check("window hit tests", crate::wm::selftest::hit_test);
-    check("window focus and order", crate::wm::selftest::focus_and_order);
-    check("desktop keys", crate::wm::selftest::keys);
-    check("composing windows", crate::wm::selftest::compose);
-    check("the desktop's controls", crate::wm::selftest::controls);
-    check("the desktop's controls compose cleanly", crate::wm::selftest::controls_compose);
-    check("the wallpaper picture", crate::wm::selftest::wallpaper);
+    test_only("graphics modes", display_modes);
     #[cfg(feature = "qemu-test")]
-    check("the windowed desktop", crate::wm::selftest::live_desktop);
-    check("opening apps (outside the desktop)", crate::desktop::selftest::launching);
+    test_only("pixels and the mouse pointer", pixel_surface);
+    test_only("window geometry", crate::wm::selftest::geometry);
+    test_only("window hit tests", crate::wm::selftest::hit_test);
+    test_only("window focus and order", crate::wm::selftest::focus_and_order);
+    test_only("desktop keys", crate::wm::selftest::keys);
+    test_only("composing windows", crate::wm::selftest::compose);
+    test_only("the desktop's controls", crate::wm::selftest::controls);
+    test_only("the desktop's controls compose cleanly", crate::wm::selftest::controls_compose);
+    test_only("the wallpaper picture", crate::wm::selftest::wallpaper);
     #[cfg(feature = "qemu-test")]
-    check("apps in windows", crate::desktop::selftest::apps_in_windows);
-    check("BIOS disk read", bios_disk_read);
+    test_only("the windowed desktop", crate::wm::selftest::live_desktop);
+    test_only("opening apps (outside the desktop)", crate::desktop::selftest::launching);
     #[cfg(feature = "qemu-test")]
-    check("keyboard byte survives a BIOS call", key_byte_after_bios_call);
+    test_only("apps in windows", crate::desktop::selftest::apps_in_windows);
+    every_boot("BIOS disk read", bios_disk_read);
     #[cfg(feature = "qemu-test")]
-    check("the BIOS keeps the modifier keys", modifiers_through_bios_call);
-    check("file system on a RAM disk", ram_disk_fs);
+    test_only("keyboard byte survives a BIOS call", key_byte_after_bios_call);
     #[cfg(feature = "qemu-test")]
-    check("boot disk write and read back", boot_disk_write);
+    test_only("the BIOS keeps the modifier keys", modifiers_through_bios_call);
+    test_only("file system on a RAM disk", ram_disk_fs);
     #[cfg(feature = "qemu-test")]
-    check("file commands", file_commands);
+    test_only("boot disk write and read back", boot_disk_write);
     #[cfg(feature = "qemu-test")]
-    check("date command", date_command);
+    test_only("file commands", file_commands);
+    #[cfg(feature = "qemu-test")]
+    test_only("date command", date_command);
     // The tasks the checks started are gone: the first task the user opens is task 1.
     task::reap();
     task::restart_ids();
@@ -249,17 +265,17 @@ fn programs_concurrent() {
         println!("  (skipped: RAM for only {} program at a time)", paging::usable_slots());
         return;
     }
-    static RESULTS: SpinLock<Vec<(u8, String)>> = SpinLock::new(Vec::new());
+    // The tasks only report; the checking is done here, in the boot task (a failure in a task it
+    // started could not be carried on from on a user's PC).
+    static RESULTS: SpinLock<Vec<(u8, Result<(), String>, String)>> = SpinLock::new(Vec::new());
     RESULTS.lock().clear();
     let start = pit::uptime_ms();
     let slots: Vec<usize> = [b'A', b'B']
         .into_iter()
         .map(|marker| {
             task::spawn("selftest program", move || {
-                let arg = String::from(marker as char);
-                let (result, out) = run_asm(MARKER_PROGRAM, &arg);
-                assert_eq!(result, Ok(()), "program {arg}");
-                RESULTS.lock().push((marker, out));
+                let (result, out) = run_asm(MARKER_PROGRAM, &String::from(marker as char));
+                RESULTS.lock().push((marker, result, out));
             })
             .expect("spawn")
         })
@@ -270,8 +286,12 @@ fn programs_concurrent() {
     let elapsed = pit::uptime_ms() - start;
     let mut results = core::mem::take(&mut *RESULTS.lock());
     results.sort();
+    for (marker, result, _) in &results {
+        assert_eq!(*result, Ok(()), "program {}", *marker as char);
+    }
+    let outputs: Vec<(u8, String)> = results.into_iter().map(|(marker, _, out)| (marker, out)).collect();
     assert_eq!(
-        results,
+        outputs,
         [(b'A', String::from("[exit code 65]\n")), (b'B', String::from("[exit code 66]\n"))],
         "each program must see its own memory"
     );
@@ -967,8 +987,7 @@ fn display_modes() {
     assert_eq!(display::saved(), saved, "-n saved the mode");
 }
 
-/// Loading pictures (read only, so it runs on real hardware too; skipped on a disk without the
-/// samples) and the memory checks.
+/// Loading pictures (skipped on a disk without the samples) and the memory checks.
 fn pictures() {
     use crate::picture::{self, Error};
     assert!(!picture::fits(usize::MAX) && picture::fits(4096));
@@ -1670,7 +1689,7 @@ fn ram_disk_fs() {
 }
 
 /// Writes through whichever driver the boot disk uses (ATA or INT 13h). Only in the test build:
-/// on real hardware the self-tests must not modify the disk.
+/// on a user's PC the self-tests must not modify the disk.
 #[cfg(feature = "qemu-test")]
 fn boot_disk_write() {
     let pattern: Vec<u8> = (0..100_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
@@ -2069,9 +2088,121 @@ fn hex_editor_keys() {
     assert!(!ed.handle(Key::Ctrl(b'q')));
 }
 
-fn check(name: &str, test: fn()) {
+/// A check of the machine: runs on every boot, also on real PCs.
+fn every_boot(name: &'static str, test: fn()) {
+    check(name, test);
+}
+
+/// A check of the code alone, or one that changes the disk or the display: only in the test build.
+fn test_only(name: &'static str, test: fn()) {
+    if cfg!(feature = "qemu-test") {
+        check(name, test);
+    }
+}
+
+/// The test build: a failure panics, and the run fails.
+#[cfg(feature = "qemu-test")]
+fn check(name: &'static str, test: fn()) {
     test();
     println!("selftest: {name} ... ok");
+}
+
+/// Set when a check failed on a user's PC: the other checks are skipped.
+#[cfg(not(feature = "qemu-test"))]
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+/// A user's PC: a failure is reported in one line on the screen and serial, the other checks are
+/// skipped, and the boot carries on. (`guard::run` stops the machine itself if it cannot.)
+#[cfg(not(feature = "qemu-test"))]
+fn check(name: &'static str, test: fn()) {
+    if FAILED.load(Ordering::Relaxed) {
+        return;
+    }
+    match guard::run(name, test) {
+        Ok(()) => println!("selftest: {name} ... ok"),
+        Err(message) => {
+            FAILED.store(true, Ordering::Relaxed);
+            clean_up();
+            let shell = console::attr();
+            console::set_color(Color::White, Color::Red);
+            println!("selftest: {name} ... FAILED: {message}");
+            console::set_attr(shell);
+            println!("selftest: the other checks were skipped, and VexOS starts anyway.");
+        }
+    }
+}
+
+/// After a check failed on its way (`guard::run` gave an error): stops the tasks it started and
+/// frees their memory, gives back program memory, and shows the boot screen in the shell's colours
+/// (a CPU exception's dump leaves them red).
+fn clean_up() {
+    for t in task::list() {
+        if t.slot != task::BOOT {
+            task::kill(t.slot);
+        }
+    }
+    task::reap();
+    program::forget(task::BOOT);
+    paging::release_task(task::BOOT);
+    if cpu::read_cr3() & !0xFFF != paging::kernel_cr3() {
+        task::set_cr3(paging::kernel_cr3());
+    }
+    task::set_foreground(task::BOOT);
+    console::show(task::BOOT);
+    console::set_attr(crate::theme::attr(crate::theme::Item::Shell));
+}
+
+/// What a user's PC does when a check fails: `guard::run` comes back with the message instead of
+/// the panic stopping the machine, and `clean_up` ends what the check left running. Also when it
+/// must not carry on (`guard::refusal`). The test build's own checks are not guarded.
+#[cfg(feature = "qemu-test")]
+fn failed_check_recovers() {
+    use guard::{refusal, At};
+    // An assertion in the check.
+    let err = guard::run("deliberate", || {
+        let four = core::hint::black_box(4);
+        assert_eq!(four, 5, "on purpose");
+    })
+    .unwrap_err();
+    assert!(err.starts_with("assertion `left == right` failed: on purpose, left: 4, right: 5 ("), "{err}");
+    assert!(err.ends_with(")") && err.contains("selftest.rs:"), "where it failed: {err}");
+    assert!(cpu::interrupts_enabled(), "interrupts are on again");
+    assert_eq!(crate::sync::locks_held(), 0);
+    // A CPU exception in the check's own code (it prints its red register dump first).
+    let err = guard::run("deliberate", || {
+        unsafe { core::ptr::read_volatile(UNMAPPED_ADDR as *const u64) };
+    })
+    .unwrap_err();
+    assert!(err.starts_with("unhandled CPU exception 14 (#PF page fault) ("), "{err}");
+    assert!(cpu::interrupts_enabled());
+    assert!(interrupts::take_fatal().is_none(), "the fault was taken");
+    clean_up();
+    // A task the check started and left running is ended by `clean_up`.
+    let err = guard::run("deliberate", || {
+        task::spawn("selftest left running", || loop {
+            core::hint::spin_loop();
+        })
+        .expect("spawn");
+        panic!("on purpose");
+    })
+    .unwrap_err();
+    assert!(err.starts_with("on purpose ("), "{err}");
+    assert_eq!(task::list().len(), 2, "the task is still running");
+    clean_up();
+    assert!(task::list().iter().all(|t| t.slot == task::BOOT), "clean_up left a task running");
+    assert_eq!(console::visible(), task::BOOT);
+
+    // When the boot must stop after all.
+    let fine = At { task: task::BOOT, armed: task::BOOT, locks: 0, handling: 0, fault: None, program: false };
+    assert_eq!(refusal(fine), None);
+    assert_eq!(refusal(At { fault: Some(14), ..fine }), None, "a page fault in the check's code");
+    assert!(refusal(At { task: 5, ..fine }).is_some(), "in a task the check started");
+    assert!(refusal(At { locks: 1, ..fine }).is_some(), "with a lock held");
+    assert!(refusal(At { handling: 1, ..fine }).is_some(), "in an IRQ handler");
+    for vector in [2, 8, 18] {
+        assert!(refusal(At { fault: Some(vector), ..fine }).is_some(), "after exception {vector}");
+    }
+    assert!(refusal(At { program: true, ..fine }).is_some(), "with a program running");
 }
 
 fn breakpoint() {

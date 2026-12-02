@@ -1,6 +1,6 @@
 //! Self-tests for opening apps in windows (`launch.rs`), the Files window and the editor's
-//! `Save as:`. The pure checks run on every boot; the ones that write to the disk or start the
-//! windowed desktop are QEMU-only.
+//! `Save as:`. They run in the test build only (`selftest::test_only`); the ones that write to
+//! the disk or start the windowed desktop are also compiled only there.
 
 use super::home::{Action, Home};
 use super::launch::{self, files_action};

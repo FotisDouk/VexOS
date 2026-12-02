@@ -66,8 +66,11 @@ COM1. In order it:
      BIOS calls) and mounts KFS; reads the clock and
      /system/clock.cfg, and the colors in /system/theme.cfg; looks for a
      PS/2 mouse (not if /system/mouse.cfg says 'mouse off', mouse.txt)
-  f. runs its self-tests (selftest: ... ok); they only read, never write
-     the disk
+  f. runs its self-tests of the machine: CPU faults, timer, clock,
+     memory, programs, tasks, BIOS disk reads, ACPI (selftest: ... ok).
+     They only read, never write the disk. If one fails, it says so in
+     red ("selftest: <name> ... FAILED: <reason>"), the others are
+     skipped, and the start carries on
   g. switches to the screen mode saved in /system/display.cfg, unless
      Shift was held while the computer started (commands/screen.txt)
   h. runs /system/startup.v if it exists, and starts the shell

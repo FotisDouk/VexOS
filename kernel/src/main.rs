@@ -185,8 +185,11 @@ fn start_display() {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    let locks = sync::locks_held();
     cpu::cli();
     unsafe { console::force_unlock() };
+    // A boot self-test that failed on a user's PC: carry on with the boot if that is safe.
+    selftest::recover(info, locks);
     console::show_current_for_panic();
     console::set_color(vga::Color::White, vga::Color::Red);
     println!("KERNEL PANIC: {}", info);

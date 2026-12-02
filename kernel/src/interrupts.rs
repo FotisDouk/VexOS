@@ -12,7 +12,7 @@ use crate::vga::Color;
 use crate::{console, println};
 use core::arch::{asm, global_asm};
 use core::mem::size_of;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 const EXCEPTION_COUNT: usize = 32;
 /// Number of vectors with a stub: the exceptions followed by the PIC IRQs.
@@ -298,18 +298,45 @@ pub fn take_caught_fault() -> Option<CaughtFault> {
     (vector != NO_VECTOR).then(|| CaughtFault { vector, cr2: CAUGHT_CR2.load(Ordering::Relaxed) })
 }
 
+/// IRQ handlers and scheduler runs (`int 0x81`) under way. Neither can block or switch before it
+/// returns, so on one CPU this is how deep they are nested right now. A panic inside one cannot be
+/// carried on from (an IRQ not acknowledged yet would stay blocked): see `selftest::recover`.
+static HANDLING: AtomicUsize = AtomicUsize::new(0);
+
+pub fn handling() -> usize {
+    HANDLING.load(Ordering::Relaxed)
+}
+
+/// The vector of the CPU exception `fatal_exception` is reporting, and the spinlocks held when it
+/// happened (printing the dump unlocks the console), for the panic it raises.
+static FATAL_VECTOR: AtomicU64 = AtomicU64::new(NO_VECTOR);
+static FATAL_LOCKS: AtomicUsize = AtomicUsize::new(0);
+
+/// The exception behind the current panic, if a CPU exception caused it: its vector and the locks
+/// held when it happened. Clears it.
+pub fn take_fatal() -> Option<(u64, usize)> {
+    let vector = FATAL_VECTOR.swap(NO_VECTOR, Ordering::Relaxed);
+    (vector != NO_VECTOR).then(|| (vector, FATAL_LOCKS.load(Ordering::Relaxed)))
+}
+
 /// Returns where `isr_common` continues: the same frame, or another task's after a switch.
 extern "C" fn interrupt_dispatch(frame: &mut InterruptFrame) -> task::Switch {
     let irq_base = pic::IRQ_BASE as u64;
     if (irq_base..irq_base + pic::IRQ_COUNT as u64).contains(&frame.vector) {
         let irq = (frame.vector - irq_base) as u8;
+        HANDLING.fetch_add(1, Ordering::Relaxed);
         handle_irq(irq);
         program::check_break(frame);
         let reason = if irq == pic::IRQ_TIMER { task::Reason::Tick } else { task::Reason::Input };
-        return task::schedule(frame, reason);
+        let switch = task::schedule(frame, reason);
+        HANDLING.fetch_sub(1, Ordering::Relaxed);
+        return switch;
     }
     if frame.vector == task::VEC_YIELD {
-        return task::schedule(frame, task::Reason::Yield);
+        HANDLING.fetch_add(1, Ordering::Relaxed);
+        let switch = task::schedule(frame, task::Reason::Yield);
+        HANDLING.fetch_sub(1, Ordering::Relaxed);
+        return switch;
     }
     let stay = task::Switch { rsp: frame as *mut InterruptFrame as u64, cr3: 0 };
 
@@ -362,6 +389,8 @@ fn handle_irq(irq: u8) {
 }
 
 fn fatal_exception(frame: &InterruptFrame) -> ! {
+    FATAL_LOCKS.store(crate::sync::locks_held(), Ordering::Relaxed);
+    FATAL_VECTOR.store(frame.vector, Ordering::Relaxed);
     print_exception(frame);
     let vector = frame.vector;
     let name = EXCEPTION_NAMES.get(vector as usize).copied().unwrap_or("unknown");
