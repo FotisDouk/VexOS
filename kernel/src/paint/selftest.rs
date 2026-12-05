@@ -825,6 +825,12 @@ pub fn mouse_use() {
         assert_eq!((p.tool(), p.cursor()), (Tool::Pencil, (0, 0)), "keys and clicks do nothing");
     }
     assert!(!p.handle(Key::Ctrl(b'q')));
+    // The message fits the smallest window (24x5 cells: 4 rows above the bar).
+    let wrap = super::render::wrap;
+    assert_eq!(wrap(layout::TOO_SMALL, 24), ["Screen too small for", "paint (needs 40x12).", "Ctrl-Q quits."]);
+    assert_eq!(wrap(layout::TOO_SMALL, 80), [layout::TOO_SMALL]);
+    assert_eq!(wrap("abcdef gh", 4), ["abcd", "ef", "gh"], "a word longer than a line is cut");
+    assert!(wrap("", 10).is_empty() && wrap("a b", 0) == ["a", "b"]);
     p.set_screen(40, 12, false, (8, 16));
     assert!(!p.too_small());
     keys(&mut p, &[c('l')]);

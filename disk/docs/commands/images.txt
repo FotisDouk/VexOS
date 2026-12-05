@@ -119,9 +119,10 @@ bar, the rest is the picture. A picture larger than its area scrolls to
 follow the cursor, or can be zoomed out to fit (below). The picture's
 cursor is drawn in inverted colors and blinks; it is always visible, also
 when the picture is zoomed out. Paint needs at least 40 columns and 12
-rows; on a smaller screen it says "Screen too small for paint (needs
-40x12). Ctrl-Q quits." The panel, from the top (short screens drop the
-lines of information first):
+rows; on a smaller screen or window it says "Screen too small for paint
+(needs 40x12). Ctrl-Q quits." (over several lines in a narrow window;
+make the window bigger and paint comes back). The panel, from the top
+(short screens drop the lines of information first):
   untitled.bmp*   the name (12 characters; * = changed since saved)
   [P][L][R][O]    the tools, as letters; the chosen one shows as >P<
   [B][I][E][H]    (H is the Hand tool, for panning with the mouse)

@@ -49,6 +49,22 @@ fn put(cells: &mut [u16], col: usize, text: &str, attr: u8) {
     }
 }
 
+/// ASCII `text` in lines of at most `width` characters, broken at spaces (a longer word is cut).
+pub fn wrap(text: &str, width: usize) -> Vec<&str> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut rest = text.trim();
+    while rest.len() > width {
+        let cut = rest[..=width].rfind(' ').filter(|&at| at > 0).unwrap_or(width);
+        lines.push(rest[..cut].trim_end());
+        rest = rest[cut..].trim_start();
+    }
+    if !rest.is_empty() {
+        lines.push(rest);
+    }
+    lines
+}
+
 fn rgb_of(c: [u8; 3]) -> u32 {
     (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
 }
@@ -374,10 +390,12 @@ impl Paint {
 
     fn draw_too_small(&mut self) {
         let bar_row = self.work_rows();
+        // A window can be narrower than the message: it goes over the rows there are.
+        let lines = wrap(layout::TOO_SMALL, self.cols);
         for r in 0..=bar_row.min(self.rows.saturating_sub(1)) {
             let mut cells = vec![cell(b' ', self.looks.normal); self.cols];
-            if r == 0 {
-                put(&mut cells, 0, layout::TOO_SMALL, self.looks.normal);
+            if r == 0 || r < bar_row {
+                put(&mut cells, 0, lines.get(r).copied().unwrap_or(""), self.looks.normal);
             } else if r == bar_row {
                 cells = vec![cell(b' ', self.looks.status); self.cols];
                 put(&mut cells, 0, &self.message, self.looks.status);
