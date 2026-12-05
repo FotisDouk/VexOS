@@ -18,6 +18,14 @@ pub const MAX_DESKTOPS: usize = 8;
 /// How much the screen behind is darkened (of 256).
 pub const DIM: u32 = 160;
 
+/// The 1 u outline of the tiles, the cards' pictures and the windows drawn on the tiles:
+/// `window.border` lightened halfway to the palette's white. The view lies on the desktop dimmed
+/// by [`DIM`], which is black without a wallpaper picture, and `window.border` is black in most
+/// presets: drawn as it is, an empty desktop's tile and the card of a dark window had no edge.
+pub fn outline(look: &Look) -> u32 {
+    look.lighten(look.window_border, 128)
+}
+
 const STRIP_Y: i32 = 16;
 const STRIP_SIDE: i32 = 16;
 const GAP: i32 = 16;
@@ -366,7 +374,7 @@ fn miniature(c: &mut Canvas, look: &Look, s: Scale, r: Rect, screen: (i32, i32),
         let bar = ((w.bar as i64 * r.h as i64 / sh) as i32).max(s.px(1));
         c.fill_rect(Rect::new(b.x, b.y, b.w, bar.min(b.h)), if w.active { look.window_active.bg } else { look.window_inactive.bg });
         if b.w > s.px(6) && b.h > s.px(6) {
-            c.rect_outline(b, s.px(1), look.window_border);
+            c.rect_outline(b, s.px(1), outline(look));
         }
     }
 }
@@ -401,7 +409,7 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, l: &Layout, v:
             None => c.fill_rect(r, look.black),
         }
         miniature(c, look, s, r, v.screen, t.windows);
-        c.rect_outline(r, s.px(1), look.window_border);
+        c.rect_outline(r, s.px(1), outline(look));
         if t.viewed {
             c.rect_outline(r, s.px(2), look.accent);
         }
@@ -470,7 +478,7 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, l: &Layout, v:
         if card.lifted {
             darken_rect(c, look, pic, 112);
         }
-        c.rect_outline(pic, s.px(1), look.window_border);
+        c.rect_outline(pic, s.px(1), outline(look));
         if card.selected {
             focus_ring(c, look, s, expand(r, s.px(4)));
         }

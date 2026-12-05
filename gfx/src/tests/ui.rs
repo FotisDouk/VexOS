@@ -697,6 +697,10 @@ fn task_view_is_drawn_dimmed_with_chips() {
     let t1 = l.tile(1).unwrap();
     assert_eq!(at(t1.x + 3, t1.y + 3), look.black, "no wallpaper picture: black");
     assert_eq!(at(p0.x + p0.w / 2, p0.y + p0.h / 2), 0xAB00CD);
+    // the outlines are lighter than window.border, so a black tile and a dark card have an edge
+    assert_eq!(at(t1.x, t1.y + t1.h / 2), taskview::outline(&look), "an empty desktop's tile");
+    let p1 = l.picture(1).unwrap();
+    assert_eq!(at(p1.x, p1.y + p1.h / 2), taskview::outline(&look), "a card's picture");
     // the chips are on the switcher face, and the current desktop's is the selected one
     let chip = l.tile_chip(0).unwrap();
     assert_eq!(at(chip.x + chip.w / 2, chip.y + 1), look.switcher_selected.bg);
@@ -707,4 +711,17 @@ fn task_view_is_drawn_dimmed_with_chips() {
     assert_eq!(at(x.x + 1, x.y + 1), look.button_close.bg);
     // no text straight on the dim: the divider is a switcher line
     assert_eq!(at(l.divider.x + 4, l.divider.y), look.switcher.bg);
+}
+
+#[test]
+fn task_view_outlines_show_on_a_black_desktop() {
+    use crate::ui::taskview::{outline, DIM};
+    for p in Preset::ALL {
+        let look = p.look();
+        // with no wallpaper picture the desktop, and a tile, is the palette's black; the view
+        // dims it further
+        for under in [look.black, look.darken(look.black, DIM)] {
+            assert!(contrast(outline(&look), under) >= 300, "{p:?}: {:06x} on {under:06x}", outline(&look));
+        }
+    }
 }
