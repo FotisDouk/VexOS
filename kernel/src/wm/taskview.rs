@@ -61,8 +61,9 @@ pub struct TaskView {
     /// `D` was pressed: the next number sends the chosen window there.
     pub sending: bool,
     pub over: Option<Over>,
-    /// A card is being dragged (it moved at least a few pixels), and the tile it is over.
-    pub drag: Option<usize>,
+    /// The window whose card is being dragged (it moved at least a few pixels), and the tile it
+    /// is over.
+    pub drag: Option<u32>,
     pub drop: Option<usize>,
     /// The card and tile the scrolling last made sure to show (the wheel may move the view on).
     pub card_shown: usize,

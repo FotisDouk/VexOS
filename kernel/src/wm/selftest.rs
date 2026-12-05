@@ -1745,12 +1745,31 @@ pub fn task_view() {
     assert!(ui.taskview.as_ref().unwrap().drag.is_none(), "a few pixels are still a click");
     ui.pointer(&mut desk, ev(t1.x + 5, t1.y + 5, 1, MouseAction::Move), held);
     let tvs = ui.taskview.as_ref().unwrap();
-    assert_eq!((tvs.drag, tvs.drop), (Some(0), Some(1)), "dragging, over desktop 2's tile");
+    assert_eq!((tvs.drag, tvs.drop), (Some(a), Some(1)), "dragging, over desktop 2's tile");
     assert_eq!(ui.click(&mut desk, Hit::TvCard(0), Button::Left), Action::None, "letting go on the card after a drag is no click");
     ui.pointer(&mut desk, ev(t1.x + 5, t1.y + 5, 0, MouseAction::Up(Button::Left)), held);
     assert_eq!(desk.get(a).unwrap().desktop, 1, "the window went to desktop 2");
     assert!(ui.taskview.as_ref().unwrap().drag.is_none());
+    // the drag holds the window, not the card's place: a window before it that closes meanwhile
+    // does not change which one lands on the tile
+    desk.move_window(a, 0);
+    ui.tick(&mut desk);
+    let l = ui.taskview_layout(&desk).unwrap();
+    let (c1, t1) = (l.card(1).unwrap(), l.tile(1).unwrap());
+    let held = Some(super::ui::Held::Ui(Hit::TvCard(1)));
+    ui.pointer(&mut desk, ev(c1.x + 10, c1.y + 10, 1, MouseAction::Down(Button::Left)), held);
+    ui.pointer(&mut desk, ev(c1.x + 40, c1.y + 10, 1, MouseAction::Move), held);
+    assert_eq!(ui.taskview.as_ref().unwrap().drag, Some(b));
+    desk.remove(a);
+    ui.tick(&mut desk);
+    ui.pointer(&mut desk, ev(t1.x + 5, t1.y + 5, 0, MouseAction::Up(Button::Left)), held);
+    assert_eq!(desk.get(b).unwrap().desktop, 1, "the dragged window went, though its card moved up");
     ui.close_taskview(&mut desk);
+    // Alt+N in the Task View makes a desktop and goes there, with no switch label (as the New tile)
+    ui.toggle_taskview(&mut desk);
+    let n = desk.desktops;
+    ui.key(&mut desk, Key::Alt(b'n'));
+    assert_eq!((ui.taskview.is_none(), desk.desktops, desk.current, ui.label.is_none()), (true, n + 1, n, true));
 
     // the label: 40 u tall, text + 48 u wide, centred at 2/3 of the work area
     desk.switch_to(0);

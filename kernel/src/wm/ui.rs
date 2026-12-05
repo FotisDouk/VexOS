@@ -779,7 +779,7 @@ impl Ui {
                     selected: tv.grid && tv.card == i,
                     close: tv.close_shown(i),
                     close_hover: tv.over == Some(taskview::Over::Close(i)),
-                    lifted: tv.drag == Some(i),
+                    lifted: tv.drag == Some(id),
                 })
             })
             .collect();
@@ -2003,6 +2003,8 @@ impl Ui {
         }
         self.wall_key = Some(key);
         self.wall = None;
+        // an open Task View's tiles make theirs again from the new one
+        self.tv_wall = None;
         // `theme wallpaper` waits for this result instead of judging the memory itself
         picture::forget();
         let mut problem = None;
@@ -2297,10 +2299,11 @@ impl Ui {
                 self.close_taskview(desk);
                 desk.switch_to(d);
             }
-            taskview::Act::New => {
-                self.close_taskview(desk);
-                self.desktop_command(desk, Command::NewDesktop);
-            }
+            // as the New tile does: no desktop-switch label from the Task View (layouts, section 8)
+            taskview::Act::New => match desk.add_desktop(true) {
+                Some(_) => self.close_taskview(desk),
+                None => self.show_label(desk, format!("at most {} desktops", super::MAX_DESKTOPS)),
+            },
             taskview::Act::Focus(id) => {
                 self.close_taskview(desk);
                 desk.focus(Some(id));
@@ -2359,18 +2362,18 @@ impl Ui {
         if event.buttons & 1 != 0 {
             if let (Some(Held::Ui(Hit::TvCard(i))), mouse::Action::Move) = (held, event.action) {
                 if tv.drag.is_none() && ((x - press.0).abs() >= threshold || (y - press.1).abs() >= threshold) {
-                    tv.drag = Some(i);
+                    // by id: windows may close, or the grid show another desktop, before the drop
+                    tv.drag = desk.ids_on(tv.desk).get(i).copied();
                 }
             }
             tv.drop = tv.drag.and(match ui {
                 Some(Hit::TvTile(t)) => Some(t),
                 _ => None,
             });
-        } else if let Some(i) = tv.drag.take() {
+        } else if let Some(id) = tv.drag.take() {
             // let go: the window goes to the desktop under the pointer
-            let id = desk.ids_on(tv.desk).get(i).copied();
             tv.drop = None;
-            if let (Some(id), Some(Hit::TvTile(t))) = (id, ui) {
+            if let (true, Some(Hit::TvTile(t))) = (desk.get(id).is_some(), ui) {
                 if t < desk.desktops {
                     desk.move_window(id, t);
                 } else if let Some(d) = desk.add_desktop(false) {
