@@ -1,8 +1,9 @@
 DESKTOP AND TASK COMMANDS
 =========================
 
-The desktop itself is described in desktop.txt. 'start' and 'exit' are
-for terminals on the desktop; 'tasks' and 'kill' work anywhere.
+The desktop itself is described in desktop.txt, background jobs ('clock &')
+in jobs.txt. 'start' and 'exit' are for terminals on the desktop; 'tasks',
+'jobs', 'fg' and 'kill' work anywhere.
 
 desktop                       the desktop: windows, taskbar, Alt+Tab
 -------------------------------------------------------------------
@@ -19,7 +20,8 @@ desktop instead.
   -t  --text        start the text desktop (no windows), even where the
                     windowed one could run
 Typed in a terminal on a running desktop it says "the desktop is already
-running".
+running". Leaving the desktop does not end background jobs; if any run,
+it says so afterwards: "2 background jobs keep running (jobs)".
 
 start                                  open something in a new task
 -------------------------------------------------------------------
@@ -38,35 +40,71 @@ text desktop a folder is an error.
 Outside the desktop it says "the desktop is not running (start it with
 'desktop')".
   -e  --edit        open the file in the editor, even a program
-Options must come before the file.
+Options must come before the file. 'start clock &' (anywhere, also outside
+the desktop) is the same as 'clock &': a background job (jobs.txt).
 
 tasks  (also: ps)                                    list the tasks
 -------------------------------------------------------------------
   tasks
 One line per task, for example:
-      ID  STATE    MEMORY  DESK  NAME
-       0  waiting  -       -     desktop
-    *  1  running  -       1     tasks
-       2  waiting  slot 1  2     clock
+      ID  STATE        MEMORY  DESK  NAME
+       0  waiting      -       -     desktop
+    *  1  running      -       1     tasks
+       2  waiting      slot 1  2     clock
+       3  needs input  slot 2  -     guess &
     (* = in front; MEMORY = the program slot of a running program)
     (DESK = the number of the desktop its window is on)
+    (a name ending in & is a background job: see 'jobs')
 ID is the task's number; 0 is the boot shell, called "desktop" while
 the desktop runs. On the windowed desktop every task but 0 has a window,
-and its title is the name shown here. STATE is one of: running (the task
-giving this list), ready (waiting for its turn on the processor), waiting
-(for a key or a timer), ended (being cleaned up). MEMORY is the program
-slot of a task that runs a program (programs.txt). DESK is the desktop
-its window is on, 1 to 8 (desktop.txt), and - when it has no window. '*'
-marks the task in front, which gets the keys. A terminal is listed under
-the command it is running, or "Terminal" while it waits at the prompt.
+and its title is the name shown here, except background jobs (marked '&'
+after the name, jobs.txt), which have one only after 'fg'. STATE is one
+of: running (the task giving this list), ready (waiting for its turn on
+the processor), waiting (for a key or a timer), needs input (a background
+job waiting for a key it cannot get without a window), ended (being
+cleaned up). MEMORY is the program slot of a task that runs a program
+(programs.txt). DESK is the desktop its window is on, 1 to 8
+(desktop.txt), and - when it has no window. '*' marks the task in front,
+which gets the keys. A terminal is listed under the command it is
+running, or "Terminal" while it waits at the prompt.
+
+jobs                                      list the background jobs
+-------------------------------------------------------------------
+  jobs [-cp] [-o ID]
+Lists the background jobs (started with a trailing '&', jobs.txt): the
+running ones, then those that have ended and have not been reported yet:
+      ID  STATE        RUN TIME  MEMORY  NAME
+       5  waiting          0:00  slot 1  clock
+       4  done             0:00  -       hello
+STATE is ready, waiting or needs input for a running job, and done, exit
+code N, crashed, stopped, killed or failed for one that has ended. RUN
+TIME is the processor time it used, MEMORY its program slot. An ended job
+leaves the list once the terminal that started it has said how it ended.
+  -o  --output ID   print what job ID printed: its last 16 KiB. Kept
+                    while it runs and for the 8 jobs that ended last.
+  -c  --clear       forget the jobs that have ended, and their output
+  -p  --page        pause after every screenful
+
+fg                                              show a background job
+-------------------------------------------------------------------
+  fg <id>
+On the windowed desktop: opens a window on background job <id>, with
+what it printed and the keyboard. Closing that window leaves the job
+running without one. Elsewhere (the plain shell, the text desktop):
+prints the last screenful of its output, then what it prints next, until
+a key is pressed (the key does not go to the job) or the job ends. Only
+for jobs ("task 3 is not a background job"); an ended job says "task 4
+has ended ('jobs -o 4' prints its output)".
 
 kill                                                    close tasks
 -------------------------------------------------------------------
   kill [-f] <id...>
 Asks each task to close: a running program stops (as with Ctrl-C), an
-editor quits without saving, a terminal closes, and a finished
-program's task closes. Task 0 cannot be closed, and neither can the
-terminal giving the command (use 'exit').
+editor quits without saving, a terminal closes, a script stops before
+its next line, and a finished program's task closes. This is how a
+background job is stopped (it then reports "[task 5] clock was
+stopped"). Task 0 cannot be closed, and neither can the terminal giving
+the command (use 'exit').
   -f  --force       end the tasks at once, wherever they are. Kernel
                     memory they were using is lost until the next
                     restart: use it only for a task that will not close.

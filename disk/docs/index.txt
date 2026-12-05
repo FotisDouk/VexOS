@@ -17,7 +17,10 @@ Using the system
   commands/system.txt    peek poke in out sector disks mouse mem cpuinfo
                          uptime date shutdown halt
   commands/shell.txt     help print clear color history sleep
-  commands/desktop.txt   desktop (-t: the text desktop) start tasks kill exit
+  commands/desktop.txt   desktop (-t: the text desktop) start tasks jobs fg
+                         kill exit
+  jobs.txt               Background jobs: 'clock &', what they print,
+                         jobs, fg, kill, and how they end.
   commands/screen.txt    display theme: resolutions, text size, colors,
                          wallpaper and accent
   commands/images.txt    view gview paint: show and draw pictures (BMP)

@@ -27,6 +27,12 @@ no escape character: a double quote cannot be part of a word. There are no
 variables, wildcards (*), pipes (|), redirection (>) or ';' to put two
 commands on one line.
 
+A last word '&' on its own, outside quotes, runs the program or script in
+the background (jobs.txt): 'clock &' prints "[task 5] clock started in the
+background" and the prompt comes back at once. Anywhere else '&' is an
+ordinary word: print "a & b" prints a & b. A line that is only '&' is an
+error.
+
 A line whose first word starts with # is a comment and does nothing.
 
 The first word is the command name. Names are case-sensitive: 'LS' is not
@@ -98,6 +104,9 @@ A script is a text file with one command per line, run as if typed:
 * A script can run other scripts, 8 levels deep at most.
 * 'cd' inside a script changes the directory of the shell itself.
 * Commands that ask y/n still ask; use -f in scripts to avoid that.
+* A line ending in '&' starts a job and the script goes on at once.
+* A script whose task is asked to close ('kill', its window closed) stops
+  before its next line.
 
 The startup script
 ------------------
@@ -107,9 +116,10 @@ prompt. Put settings in it, for example:
   cd /programs
 If it fails, the error is shown and the shell starts anyway. A line
 'desktop' starts the desktop (desktop.txt) at every boot; the commands
-after it run when you leave the desktop. The screen mode and the colors
-need no lines here: 'display' and 'theme' save them and they are used
-at every start (commands/screen.txt).
+after it run when you leave the desktop. Lines like 'clock &' before it
+start background jobs that run on through the desktop (jobs.txt). The
+screen mode and the colors need no lines here: 'display' and 'theme' save
+them and they are used at every start (commands/screen.txt).
 
 y/n questions
 -------------
@@ -119,4 +129,5 @@ yes; any other key (including Enter) means no.
 Stopping things
 ---------------
 Ctrl-C stops a running program (see programs.txt). Built-in commands are
-short and cannot be interrupted, except where they wait for a key.
+short and cannot be interrupted, except where they wait for a key. A
+background job is stopped with 'kill' (jobs.txt).

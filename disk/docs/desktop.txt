@@ -101,7 +101,8 @@ may edit (the file is shared with the text desktop):
 
 Windows
 -------
-Every task has a window: a title bar with the program's icon and title and
+Every task has a window (but a background job, which gets one only from
+'fg': jobs.txt): a title bar with the program's icon and title and
 three buttons at the right (_ minimise, [] maximise or restore, X close),
 and the contents below it. A new window takes the keyboard and opens a
 little down and to the right of the one before (32 pixels), on the work
@@ -433,8 +434,9 @@ the box with a message under it ("no such program: x"). Up and Down bring
 back the last 16 lines you ran (the line you were typing comes back after
 the newest); Ctrl-U clears the line; Tab moves between the line, OK and
 Cancel. Esc, Cancel, the X button, a click outside the box, or Alt+R again
-close it. A trailing '&' is accepted and ignored for now: the program runs
-in a window of its own (background jobs come later).
+close it. A trailing '&' starts the program or script as a background job
+instead, with no window ('clock &', jobs.txt); errors show under the line
+in the same way ("no free program memory: ...").
 
 Terminals
 ---------
@@ -469,8 +471,9 @@ Each running program has 16 MiB of memory of its own at 0x4000000 (a
 "program slot", see programs.txt), so up to 8 programs can run at once if
 the machine has RAM up to 192 MiB; with less RAM, fewer. When none is free,
 starting one more fails with "no free program memory". At most 62 tasks can
-be open ("too many tasks"); each needs 64 KiB of memory, and when there is
-not enough, starting one fails with "not enough memory for a new task".
+be open ("no free task slot"), background jobs included; each needs 64 KiB
+of memory, and when there is not enough, starting one fails with "not
+enough memory for a new task".
 
 Closing tasks
 -------------
@@ -479,8 +482,11 @@ stays. 'tasks' lists the open tasks with their numbers. 'kill N' asks task
 N to close: its program stops, an editor quits WITHOUT saving, a terminal
 closes. 'kill -f N' ends it at once, without letting it finish; kernel
 memory the task was using is then lost until the next restart. Leaving the
-desktop asks every task to close, and ends any that has not closed after 2
-seconds.
+desktop asks every task with a window to close, and ends any that has not
+closed after 2 seconds. Background jobs are not closed: a job's window
+from 'fg' just goes, the job runs on, and the shell says how many are
+left running. Closing a job's window (X, Alt+Q, the Task View) never ends
+the job either; 'kill' does (jobs.txt).
 
 Colors
 ------
@@ -556,7 +562,7 @@ rows as fit; more icons scroll.
   Backspace     the folder above (from / back to /desktop)
   Esc           back to /desktop
   Ctrl-Q        leave the desktop
-Errors (a folder that cannot be read, too many tasks, ...) show above the
+Errors (a folder that cannot be read, no free task slot, ...) show above the
 row of key reminders. Icons are moved as in the next part, and saved in
 /system/icons.cfg like those of the windowed desktop.
 
