@@ -1968,8 +1968,8 @@ impl Ui {
         if self.send.is_some_and(|id| desk.get(id).is_none()) {
             self.end_send(desk);
         }
-        if self.taskview.is_some() {
-            self.sync_taskview(desk);
+        if self.taskview.is_some() && self.fit_taskview(desk) {
+            self.tv_damage(desk);
         }
         if self.keymove.is_some_and(|k| desk.get(k.id).is_none_or(|w| w.place != Placement::Normal || w.minimised)) {
             self.end_keymove(desk);
@@ -2231,10 +2231,22 @@ impl Ui {
         }
     }
 
-    /// Keeps the Task View's choice inside what exists, scrolled so that it shows, and makes the
-    /// wallpaper at a tile's size when it changed.
+    /// `fit_taskview` after the view's own state changed (a key, the pointer): it is drawn again.
     fn sync_taskview(&mut self, desk: &mut Desk) {
-        let Some(mut tv) = self.taskview.take() else { return };
+        self.fit_taskview(desk);
+        self.tv_damage(desk);
+    }
+
+    /// Keeps the Task View's choice inside what exists, scrolled so that it shows, and makes the
+    /// wallpaper at a tile's size when it changed. True if any of that moved. Called every step
+    /// (`tick`), so it damages nothing itself: drawing the whole view 100 times a second would
+    /// keep the manager busy for as long as the view is open. Windows that come, go or change
+    /// damage it through `windows_changed`, new thumbnails through `run.rs`.
+    fn fit_taskview(&mut self, desk: &mut Desk) -> bool {
+        let Some(mut tv) = self.taskview.take() else { return false };
+        let state = |tv: &TaskView| (tv.desk, tv.tile, tv.card, tv.grid, tv.sending, tv.first_tile, tv.first_row);
+        let before = state(&tv);
+        let wall_before = self.tv_wall.as_ref().map(|t| (t.w, t.h));
         let (n, count) = (desk.desktops, desk.ids_on(tv.desk).len());
         tv.clamp(n, count);
         let work = desk.m.work();
@@ -2250,8 +2262,9 @@ impl Ui {
         if self.tv_wall.as_ref().map(|t| (t.w, t.h)) != Some(size) {
             self.tv_wall = self.wall.as_ref().and_then(|p| tile_wallpaper(p, size, self.look.black));
         }
+        let changed = state(&tv) != before || self.tv_wall.as_ref().map(|t| (t.w, t.h)) != wall_before;
         self.taskview = Some(tv);
-        self.tv_damage(desk);
+        changed
     }
 
     fn tv_click_card(&mut self, desk: &mut Desk, i: usize) -> Action {
@@ -2384,6 +2397,14 @@ impl Ui {
         self.switcher_thumbs = thumbs;
         let r = self.switcher_bounds(desk);
         desk.damage(r);
+    }
+
+    /// Where window `id`'s card shows its thumbnail in the open Task View (what a new thumbnail
+    /// damages), if the card is on show.
+    pub fn taskview_picture(&self, desk: &Desk, id: u32) -> Option<Rect> {
+        let tv = self.taskview.as_ref()?;
+        let i = desk.ids_on(tv.desk).iter().position(|&w| w == id)?;
+        self.taskview_layout(desk)?.picture(i)
     }
 
     /// The cards on show in the Task View: window id and the picture size wanted.

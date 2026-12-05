@@ -1840,7 +1840,7 @@ pub fn task_view_compose() {
     }
 
     type Step = fn(&mut Ui, &mut Desk, u32, u32, u32);
-    let steps: [Step; 14] = [
+    let steps: [Step; 16] = [
         |u, d, _, _, _| {
             u.key(d, Key::Right);
         },
@@ -1872,6 +1872,13 @@ pub fn task_view_compose() {
         },
         |u, d, _, _, _| u.set_switcher(d, Some((alloc::vec![1], 0))),
         |u, d, _, _, _| u.set_switcher(d, None),
+        // the view is not drawn again every step, so a window that goes while it is open must
+        // still leave nothing behind
+        |u, d, _, _, _| u.toggle_taskview(d),
+        |u, d, _, _, c| {
+            d.remove(c);
+            u.tick(d);
+        },
     ];
     for (i, step) in steps.iter().enumerate() {
         step(&mut ui, &mut desk, a, b, c);

@@ -38,6 +38,8 @@ const RESERVE: usize = 512 * 1024;
 const CLOSE_WAIT_MS: u64 = 2000;
 /// Window titles follow their tasks' names this often (ticks).
 const TITLE_TICKS: u64 = 25;
+/// New Task View thumbnails are made for at most this long per round (ticks).
+const THUMB_BATCH_TICKS: u64 = 5;
 
 /// Memory the desktop needs at `w` x `h` pixels.
 pub fn needs(w: usize, h: usize) -> usize {
@@ -805,16 +807,19 @@ impl Manager {
         gfx::ui::wallpaper::render(gfx::ui::wallpaper::Mode::Fit, &view, pw, ph, self.ui.thumb_background(), &mut px).then_some(Thumb { w: pw, h: ph, px })
     }
 
-    /// The Task View's thumbnails: the cards on show get one (all at once when it opens or the
-    /// layout changes), and then one more is made again each round, about every 250 ms for
-    /// each window, so a busy desktop is not held up.
+    /// The Task View's thumbnails: the cards on show get one when it opens or the layout
+    /// changes (as many as about 50 ms allows per round, the rest in the next rounds, with
+    /// placeholders meanwhile), and then one is made again each round, about every 250 ms for
+    /// each window, but spaced so that this takes at most about a third of the manager's time
+    /// (a big window's thumbnail is millions of pixels drawn). Only the pictures that changed
+    /// are drawn again.
     fn refresh_taskview(&mut self) {
         if self.ui.taskview.is_none() {
             return;
         }
         let wanted = self.ui.taskview_wanted(&self.desk);
-        let now = pit::ticks();
-        let mut changed = false;
+        let start = pit::ticks();
+        let mut made = Vec::new();
         if let Some(tv) = self.ui.taskview.as_mut() {
             tv.thumbs.retain(|(id, t)| wanted.iter().any(|&(w, size)| w == *id && t.as_ref().is_none_or(|t| (t.w, t.h) == size)));
         }
@@ -822,29 +827,35 @@ impl Manager {
             if self.ui.taskview.as_ref().is_some_and(|tv| tv.thumbs.iter().any(|(i, _)| *i == id)) {
                 continue;
             }
+            if pit::ticks() >= start + THUMB_BATCH_TICKS {
+                break;
+            }
             let thumb = self.make_thumb(id, pw, ph);
             if let Some(tv) = self.ui.taskview.as_mut() {
                 tv.thumbs.push((id, thumb));
             }
-            changed = true;
+            made.push(id);
         }
-        let due = self.ui.taskview.as_ref().is_some_and(|tv| now >= tv.next_refresh);
-        if due && !wanted.is_empty() {
+        let due = self.ui.taskview.as_ref().is_some_and(|tv| pit::ticks() >= tv.next_refresh);
+        if due && made.is_empty() && !wanted.is_empty() {
             let k = self.ui.taskview.as_ref().map_or(0, |tv| tv.rotate) % wanted.len();
             let (id, (pw, ph)) = wanted[k];
+            let began = pit::ticks();
             let thumb = self.make_thumb(id, pw, ph);
+            let now = pit::ticks();
             if let Some(tv) = self.ui.taskview.as_mut() {
                 tv.rotate = k + 1;
-                tv.next_refresh = now + (25 / wanted.len() as u64).max(1);
+                tv.next_refresh = now + (25 / wanted.len() as u64).max(2 * (now - began)).max(1);
                 match tv.thumbs.iter_mut().find(|(i, _)| *i == id) {
                     Some(entry) => entry.1 = thumb,
                     None => tv.thumbs.push((id, thumb)),
                 }
             }
-            changed = true;
+            made.push(id);
         }
-        if changed {
-            self.desk.damage(self.desk.m.work());
+        for id in made {
+            let r = self.ui.taskview_picture(&self.desk, id).unwrap_or(self.desk.m.work());
+            self.desk.damage(r);
         }
     }
 
