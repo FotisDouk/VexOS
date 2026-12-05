@@ -294,6 +294,21 @@ impl Compositor {
         true
     }
 
+    /// Draws what `win`'s client shows now (its cells, or its pixel layer) into `out`, `w` x `h`
+    /// pixels, as it would look on the screen: for the thumbnails of the Task View and Alt+Tab,
+    /// also of windows that are minimised or on another desktop (their pixel layers are brought up
+    /// to date first by whoever calls this, `console::sync_pixels`). No cursor.
+    pub fn render_client(&mut self, win: &Window, cells: &mut dyn Cells, out: &mut [u32], w: usize, h: usize) {
+        if w == 0 || h == 0 || out.len() < w * h {
+            return;
+        }
+        let r = Rect::new(0, 0, w as i32, h as i32);
+        let f = Frame { outer: r, title: Rect::EMPTY, inner: r, client: r, line: Rect::EMPTY, border: 0, normal: false };
+        let Compositor { p, row, prow, .. } = self;
+        let mut t = Target::new(out, w, r, p);
+        draw_client(&mut t, win, &f, false, cells, row, prow);
+    }
+
     /// The whole back buffer (for the self-tests).
     #[allow(dead_code)]
     pub fn back(&self) -> &[u32] {
@@ -405,11 +420,11 @@ impl Compositor {
         let start = desk
             .windows
             .iter()
-            .rposition(|win| win.visible() && win.frame(m).outer.contains_rect(&t.clip));
+            .rposition(|win| desk.shown(win) && win.frame(m).outer.contains_rect(&t.clip));
         if start.is_none() {
             ui.draw_wallpaper(&mut t, desk);
         }
-        for win in desk.windows.iter().skip(start.unwrap_or(0)).filter(|w| w.visible()) {
+        for win in desk.windows.iter().skip(start.unwrap_or(0)).filter(|w| desk.shown(w)) {
             let f = win.frame(m);
             if !f.bounds(m).overlaps(&t.clip) {
                 continue;

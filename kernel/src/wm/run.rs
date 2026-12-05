@@ -10,6 +10,7 @@
 use super::compose::{Compositor, ConsoleCells, Painter};
 use super::geom::{self, Metrics, Part, Placement};
 use super::pointer::{self, Shape};
+use super::taskview::Thumb;
 use super::ui::{Action, Held, Hit, Ui};
 use super::{command, Command, Desk, Input, Request, DEFAULT_GRID};
 use crate::display::{self, Request as Mode, MAX_COLS, MAX_ROWS};
@@ -262,6 +263,8 @@ impl Manager {
         self.follow_tasks();
         self.collect_damage();
         self.ui.tick(&mut self.desk);
+        self.refresh_taskview();
+        self.desk.publish();
         self.apply_grids();
         self.follow_focus();
         // Free ended tasks only now, after their windows went.
@@ -349,10 +352,14 @@ impl Manager {
             (Command::SnapRight, Some(id)) => self.desk.toggle_place(id, Placement::Right),
             (Command::FullScreen, Some(id)) => self.desk.toggle_place(id, Placement::FullScreen),
             (Command::StartMenu, _) => self.ui.toggle_start(&mut self.desk, true),
+            (Command::TaskView, _) => self.ui.toggle_taskview(&mut self.desk),
+            (Command::GoToDesktop(_) | Command::PrevDesktop | Command::NextDesktop | Command::NewDesktop, _) => {
+                self.ui.desktop_command(&mut self.desk, c)
+            }
+            (Command::SendToDesktop, Some(id)) => self.ui.start_send(&mut self.desk, id),
             (Command::WindowMenu, Some(id)) => self.ui.open_menu(&mut self.desk, id, None),
             (Command::Run, _) => self.ui.toggle_run(&mut self.desk),
-            // Task View, the Task Manager and the desktops come with later
-            // milestones.
+            // the Task Manager comes with a later milestone
             _ => {}
         }
     }
@@ -367,7 +374,8 @@ impl Manager {
     // --- Alt+Tab ---
 
     fn switch(&mut self, back: bool, from_keyboard: bool) {
-        let list = self.desk.mru.clone();
+        // the windows of this desktop only (the Task View reaches the others)
+        let list = self.desk.mru_on(self.desk.current);
         if list.is_empty() {
             return;
         }
@@ -380,6 +388,7 @@ impl Manager {
         let at = if back { list.len() - 1 } else { first };
         self.ui.set_switcher(&mut self.desk, Some((list, at)));
         super::set_modal(true);
+        self.make_switcher_thumbs();
     }
 
     fn switcher_key(&mut self, key: Key) {
@@ -442,6 +451,7 @@ impl Manager {
     pub fn leave(mut self) {
         self.close_all();
         super::RUNNING.store(false, Ordering::Release);
+        super::forget_desktops();
         super::wallpaper::forget();
         super::set_modal(false);
         super::AREA.store(0, Ordering::Release);
@@ -739,7 +749,7 @@ impl Manager {
         let (cw, ch) = m.cell;
         for at in 0..self.desk.windows.len() {
             let w = &self.desk.windows[at];
-            if !w.visible() || !w.cells {
+            if !self.desk.shown(w) || !w.cells {
                 continue;
             }
             let (slot, client, old) = (w.slot, w.frame(&m).client, w.cursor);
@@ -759,6 +769,100 @@ impl Manager {
                 desk.windows[at].cursor = cursor;
             }
         }
+    }
+
+    // --- Thumbnails ---
+
+    /// A picture of window `id`'s client, scaled to fit `pw` x `ph` pixels (the shape kept, the
+    /// rest the content colour). The client is drawn at its own size into a scratch buffer
+    /// first, then scaled by area averaging; both buffers are allocated fallibly, `None` when
+    /// they do not fit (the card then shows a placeholder). A window that is hidden (minimised
+    /// or on another desktop) has its pixel layer brought up to date first.
+    fn make_thumb(&mut self, id: u32, pw: usize, ph: usize) -> Option<Thumb> {
+        let at = self.desk.windows.iter().position(|w| w.id == id)?;
+        let m = self.desk.m;
+        let (slot, client, shown) = {
+            let w = &self.desk.windows[at];
+            (w.slot, w.frame(&m).client, self.desk.shown(w))
+        };
+        let (cw, ch) = (client.w.max(0) as usize, client.h.max(0) as usize);
+        if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
+            return None;
+        }
+        if console::has_surface(slot) {
+            if shown {
+                // what the layer says changed is on the screen: it is drawn again
+                let desk = &mut self.desk;
+                console::sync_pixels(slot, |x, y, w, h| desk.damage(Rect::new(client.x + x, client.y + y, w, h)));
+            } else {
+                console::sync_pixels(slot, |_, _, _, _| {});
+            }
+        }
+        let mut scratch = heap::try_vec(cw.checked_mul(ch)?, 0u32)?;
+        self.comp.render_client(&self.desk.windows[at], &mut ConsoleCells, &mut scratch, cw, ch);
+        let mut px = heap::try_vec(pw.checked_mul(ph)?, 0u32)?;
+        let view = gfx::View::new(&scratch, cw, ch, cw)?;
+        gfx::ui::wallpaper::render(gfx::ui::wallpaper::Mode::Fit, &view, pw, ph, self.ui.thumb_background(), &mut px).then_some(Thumb { w: pw, h: ph, px })
+    }
+
+    /// The Task View's thumbnails: the cards on show get one (all at once when it opens or the
+    /// layout changes), and then one more is made again each round, about every 250 ms for
+    /// each window, so a busy desktop is not held up.
+    fn refresh_taskview(&mut self) {
+        if self.ui.taskview.is_none() {
+            return;
+        }
+        let wanted = self.ui.taskview_wanted(&self.desk);
+        let now = pit::ticks();
+        let mut changed = false;
+        if let Some(tv) = self.ui.taskview.as_mut() {
+            tv.thumbs.retain(|(id, t)| wanted.iter().any(|&(w, size)| w == *id && t.as_ref().is_none_or(|t| (t.w, t.h) == size)));
+        }
+        for &(id, (pw, ph)) in &wanted {
+            if self.ui.taskview.as_ref().is_some_and(|tv| tv.thumbs.iter().any(|(i, _)| *i == id)) {
+                continue;
+            }
+            let thumb = self.make_thumb(id, pw, ph);
+            if let Some(tv) = self.ui.taskview.as_mut() {
+                tv.thumbs.push((id, thumb));
+            }
+            changed = true;
+        }
+        let due = self.ui.taskview.as_ref().is_some_and(|tv| now >= tv.next_refresh);
+        if due && !wanted.is_empty() {
+            let k = self.ui.taskview.as_ref().map_or(0, |tv| tv.rotate) % wanted.len();
+            let (id, (pw, ph)) = wanted[k];
+            let thumb = self.make_thumb(id, pw, ph);
+            if let Some(tv) = self.ui.taskview.as_mut() {
+                tv.rotate = k + 1;
+                tv.next_refresh = now + (25 / wanted.len() as u64).max(1);
+                match tv.thumbs.iter_mut().find(|(i, _)| *i == id) {
+                    Some(entry) => entry.1 = thumb,
+                    None => tv.thumbs.push((id, thumb)),
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.desk.damage(self.desk.m.work());
+        }
+    }
+
+    /// The thumbnails on Alt+Tab's cards (only the big cards have a picture).
+    fn make_switcher_thumbs(&mut self) {
+        let Some(l) = self.ui.switcher_layout(&self.desk) else { return };
+        if !l.big {
+            return;
+        }
+        let (pw, ph) = gfx::ui::switcher::picture_size(gfx::ui::Scale::new(self.desk.m.scale));
+        let ids: Vec<u32> = self.ui.switcher.as_ref().map(|(list, _)| list.clone()).unwrap_or_default();
+        let mut thumbs = Vec::new();
+        for id in ids {
+            if let Some(t) = self.make_thumb(id, pw.max(1) as usize, ph.max(1) as usize) {
+                thumbs.push((id, t));
+            }
+        }
+        self.ui.set_switcher_thumbs(&mut self.desk, thumbs);
     }
 
     /// Gives the windows' screens their clients' sizes.

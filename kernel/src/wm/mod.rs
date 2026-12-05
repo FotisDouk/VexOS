@@ -30,6 +30,7 @@ pub mod run;
 pub mod runbox;
 pub mod selftest;
 pub mod surface;
+pub mod taskview;
 pub mod ui;
 pub mod wallpaper;
 
@@ -38,7 +39,7 @@ use crate::sync::SpinLock;
 use crate::task::MAX_TASKS;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use geom::{Frame, Metrics, Part, Placement};
 use gfx::{Damage, Rect};
 
@@ -270,7 +271,8 @@ pub fn command(key: Key) -> Option<Command> {
             b']' => SnapRight,
             b'f' => FullScreen,
             b' ' => WindowMenu,
-            b'1'..=b'8' => GoToDesktop(c - b'0'),
+            // Alt+9 is taken too, to say `no desktop 9` (M3.1)
+            b'1'..=b'9' => GoToDesktop(c - b'0'),
             b',' => PrevDesktop,
             b'.' => NextDesktop,
             b'n' => NewDesktop,
@@ -314,6 +316,8 @@ pub struct Window {
     pub title: String,
     pub place: Placement,
     pub minimised: bool,
+    /// The desktop it lives on, from 0 (`Desk::current` is the one shown).
+    pub desktop: usize,
     /// The rectangle when `place` is `Normal` (kept while maximised, snapped or full screen).
     pub normal: Rect,
     /// The client shows text cells (every window in this milestone).
@@ -327,9 +331,38 @@ impl Window {
         geom::frame(m, self.place, self.normal, self.cells)
     }
 
+    /// Not minimised. Whether it is on the screen also depends on the desktop: `Desk::shown`.
     pub fn visible(&self) -> bool {
         !self.minimised
     }
+}
+
+/// The most desktops there can be (the Task View's layout holds this many too).
+pub const MAX_DESKTOPS: usize = gfx::ui::taskview::MAX_DESKTOPS;
+
+/// Per task slot: the number (from 1) of the desktop its window is on, 0 for none. Written by the
+/// manager, read by `tasks`.
+static TASK_DESK: [AtomicU8; MAX_TASKS] = [const { AtomicU8::new(0) }; MAX_TASKS];
+
+/// The desktop number (from 1) of task `slot`'s window, `None` if it has none (or the windowed
+/// desktop is not running).
+pub fn desktop_of(slot: usize) -> Option<usize> {
+    match TASK_DESK.get(slot)?.load(Ordering::Acquire) {
+        0 => None,
+        n => Some(n as usize),
+    }
+}
+
+/// Forgets every window's desktop (the desktop was left).
+pub fn forget_desktops() {
+    for flag in TASK_DESK.iter() {
+        flag.store(0, Ordering::Release);
+    }
+}
+
+/// The name of desktop `i` (from 0): `Desktop 1`.
+pub fn desktop_name(i: usize) -> String {
+    alloc::format!("Desktop {}", i + 1)
 }
 
 /// The default client of a new window, in cells (the design's 80 x 25 terminal).
@@ -351,6 +384,10 @@ pub struct Desk {
     pub grids: Vec<(usize, usize, usize)>,
     /// Windows that Alt+H minimised, to bring back.
     pub hidden_by_show_desktop: Vec<u32>,
+    /// How many desktops there are (1 to `MAX_DESKTOPS`) and which one is shown. The wallpaper,
+    /// the icons and the taskbar are shared; each window lives on one desktop.
+    pub desktops: usize,
+    pub current: usize,
     /// The windows, their order, focus, titles or states changed since the last frame: what
     /// shows them outside their frames (the taskbar) is drawn again (`ui::Ui::windows_changed`).
     pub changed: bool,
@@ -368,6 +405,8 @@ impl Desk {
             damage: Damage::new(),
             grids: Vec::new(),
             hidden_by_show_desktop: Vec::new(),
+            desktops: 1,
+            current: 0,
             changed: true,
             next_id: 1,
             cascade: 0,
@@ -409,7 +448,25 @@ impl Desk {
 
     /// The topmost visible window is full screen (the taskbar is not drawn then).
     pub fn full_screen_on_top(&self) -> bool {
-        self.windows.iter().rev().find(|w| w.visible()).is_some_and(|w| w.place == Placement::FullScreen)
+        self.windows.iter().rev().find(|w| self.shown(w)).is_some_and(|w| w.place == Placement::FullScreen)
+    }
+
+    /// The window is on the screen: on the current desktop and not minimised.
+    pub fn shown(&self, w: &Window) -> bool {
+        w.visible() && w.desktop == self.current
+    }
+
+    /// The ids of the windows on desktop `d`, in the order they were opened (the taskbar's
+    /// order and the Task View's).
+    pub fn ids_on(&self, d: usize) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.windows.iter().filter(|w| w.desktop == d).map(|w| w.id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The ids of the windows on desktop `d`, most recently used first (Alt+Tab's order).
+    pub fn mru_on(&self, d: usize) -> Vec<u32> {
+        self.mru.iter().copied().filter(|&id| self.get(id).is_some_and(|w| w.desktop == d)).collect()
     }
 
     fn damage_window(&mut self, at: usize) {
@@ -453,6 +510,7 @@ impl Desk {
             title: String::from(title),
             place: Placement::Normal,
             minimised: false,
+            desktop: self.current,
             normal: geom::clamp_move(&self.m, Rect::new(x, y, w, h)),
             cells: true,
             cursor: None,
@@ -481,13 +539,17 @@ impl Desk {
 
     /// The most recently used visible window, if any.
     pub fn next_focus(&self) -> Option<u32> {
-        self.mru.iter().copied().find(|&id| self.get(id).is_some_and(|w| w.visible() && Some(id) != self.focused))
+        self.mru.iter().copied().find(|&id| self.get(id).is_some_and(|w| self.shown(w) && Some(id) != self.focused))
     }
 
     /// Gives `id` the keyboard (raising it, and bringing it back if minimised), or the desktop
     /// itself (`None`).
     pub fn focus(&mut self, id: Option<u32>) {
         let id = id.filter(|&id| self.index(id).is_some());
+        // a window on another desktop: go there first
+        if let Some(d) = id.and_then(|id| self.get(id)).map(|w| w.desktop).filter(|&d| d != self.current) {
+            self.set_current(d);
+        }
         if let Some(old) = self.focused.and_then(|old| self.index(old)) {
             self.damage_window(old);
         }
@@ -583,9 +645,13 @@ impl Desk {
     /// Alt+H: minimises every visible window and gives the desktop the keyboard; again brings
     /// them back.
     pub fn show_desktop(&mut self) {
-        let visible: Vec<u32> = self.windows.iter().filter(|w| w.visible()).map(|w| w.id).collect();
+        let here = self.current;
+        let visible: Vec<u32> = self.windows.iter().filter(|w| w.desktop == here && w.visible()).map(|w| w.id).collect();
+        let on_here = |desk: &Desk, id: u32| desk.get(id).is_some_and(|w| w.desktop == here);
         if visible.is_empty() {
-            let back = core::mem::take(&mut self.hidden_by_show_desktop);
+            let all = core::mem::take(&mut self.hidden_by_show_desktop);
+            let (back, rest): (Vec<u32>, Vec<u32>) = all.into_iter().partition(|&id| on_here(self, id));
+            self.hidden_by_show_desktop = rest;
             for &id in back.iter() {
                 if let Some(at) = self.index(id) {
                     self.windows[at].minimised = false;
@@ -600,8 +666,107 @@ impl Desk {
                 self.damage_window(at);
                 self.windows[at].minimised = true;
             }
-            self.hidden_by_show_desktop = visible;
+            let mut keep = core::mem::take(&mut self.hidden_by_show_desktop);
+            keep.retain(|&id| !on_here(self, id));
+            self.hidden_by_show_desktop = keep;
+            self.hidden_by_show_desktop.extend(visible);
             self.focus(None);
+        }
+    }
+
+    // --- Desktops ---
+
+    /// Shows desktop `d` (everything is drawn again) without choosing a window to focus.
+    fn set_current(&mut self, d: usize) {
+        if d == self.current || d >= self.desktops {
+            return;
+        }
+        self.current = d;
+        self.damage_all();
+        self.changed = true;
+    }
+
+    /// Goes to desktop `d` and focuses its most recently used window (or the desktop itself).
+    /// False if there is no such desktop.
+    pub fn switch_to(&mut self, d: usize) -> bool {
+        if d >= self.desktops {
+            return false;
+        }
+        if d != self.current {
+            self.set_current(d);
+            self.focused = None;
+            let next = self.next_focus();
+            self.focus(next);
+        }
+        true
+    }
+
+    /// Makes a new, empty desktop at the end and, with `go`, goes to it. `None` at the most.
+    pub fn add_desktop(&mut self, go: bool) -> Option<usize> {
+        if self.desktops >= MAX_DESKTOPS {
+            return None;
+        }
+        self.desktops += 1;
+        self.changed = true;
+        if go {
+            self.switch_to(self.desktops - 1);
+        }
+        Some(self.desktops - 1)
+    }
+
+    /// Removes desktop `d`: its windows go to the desktop before it (to the next one if it is
+    /// the first), and the numbers above it shift down. False for the only desktop.
+    pub fn remove_desktop(&mut self, d: usize) -> bool {
+        if self.desktops <= 1 || d >= self.desktops {
+            return false;
+        }
+        let to = if d == 0 { 1 } else { d - 1 };
+        let shift = |n: usize| if n > d { n - 1 } else { n };
+        for w in self.windows.iter_mut() {
+            if w.desktop == d {
+                w.desktop = to;
+            }
+            w.desktop = shift(w.desktop);
+        }
+        self.current = shift(if self.current == d { to } else { self.current });
+        self.desktops -= 1;
+        self.damage_all();
+        self.changed = true;
+        if self.focused.and_then(|id| self.get(id)).is_none_or(|w| !self.shown(w)) {
+            self.focused = None;
+            let next = self.next_focus();
+            self.focus(next);
+        }
+        true
+    }
+
+    /// Moves window `id` to desktop `to` (its size, place and contents stay). If it had the
+    /// keyboard, the next window here gets it. False if either does not exist.
+    pub fn move_window(&mut self, id: u32, to: usize) -> bool {
+        let Some(at) = self.index(id) else { return false };
+        if to >= self.desktops {
+            return false;
+        }
+        if self.windows[at].desktop == to {
+            return true;
+        }
+        self.damage_window(at);
+        self.windows[at].desktop = to;
+        self.hidden_by_show_desktop.retain(|&m| m != id);
+        if to != self.current && self.focused == Some(id) {
+            self.focused = None;
+            let next = self.next_focus();
+            self.focus(next);
+        }
+        self.changed = true;
+        true
+    }
+
+    /// Writes each window's desktop where `desktop_of` reads it (and clears the others).
+    pub fn publish(&self) {
+        for (slot, flag) in TASK_DESK.iter().enumerate() {
+            let n = self.windows.iter().find(|w| w.slot == slot).map_or(0, |w| w.desktop + 1);
+            flag.store(n as u8, Ordering::Release);
         }
     }
 
@@ -610,7 +775,7 @@ impl Desk {
         self.windows
             .iter()
             .rev()
-            .filter(|w| w.visible())
+            .filter(|w| self.shown(w))
             .find_map(|w| geom::hit_frame(&self.m, &w.frame(&self.m), x, y).map(|part| (w.id, part)))
     }
 

@@ -136,6 +136,10 @@ pub fn run() {
     test_only("context menus", crate::wm::selftest::context_menus);
     test_only("the Run box", crate::wm::selftest::run_box);
     test_only("the menus and the Run box compose cleanly", crate::wm::selftest::menus_compose);
+    test_only("desktops", crate::wm::selftest::desktops);
+    test_only("the Task View's keys", crate::wm::selftest::task_view_keys);
+    test_only("the Task View", crate::wm::selftest::task_view);
+    test_only("the Task View composes cleanly", crate::wm::selftest::task_view_compose);
     test_only("paint and gview in windows", paint::selftest::in_windows);
     every_boot("BIOS disk read", bios_disk_read);
     #[cfg(feature = "qemu-test")]

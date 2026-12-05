@@ -145,7 +145,8 @@ shell, the editors and 'view' draw again to fit.
               A terminal closes and stops what ran in it.
   Window menu Alt+Space, a click on the icon at the left of the title bar,
               or a right click on the title bar: Restore, Move, Size,
-              Minimise, Maximise, Close, with their keys shown. Entries
+              Minimise, Maximise, Move to desktop, Close, with their keys
+              shown ("Desktops and the Task View"). Entries
               that do not apply (Move while maximised) are grey. The
               underlined letter picks, as do the arrows and Enter; Esc
               closes the menu.
@@ -167,20 +168,28 @@ These Alt keys belong to the desktop and are not passed to programs:
   Alt+F         full screen on or off (also F11)
   Alt+Space     the window menu
   Alt+R         the Run box (also Win+R), see "The Run box"
+  Alt+V         the Task View (also Win+Tab), see "Desktops and the Task
+                View"
+  Alt+1 ... 8   go to that desktop (Alt+, and Alt+. the one before / after,
+                Alt+N a new one, also Win+Ctrl+Left, Win+Ctrl+Right and
+                Win+Ctrl+D)
+  Alt+D         then a number 1 to 8: send this window to that desktop
 Every other key goes to the window that has the keyboard, so a program's
 own keys (Ctrl-S, Ctrl-Q, Esc, F keys, ...) work as the manual says. The
 keys of a .vex program that are taken by the desktop are listed in
 syscalls.txt. Over a serial terminal each Alt key is Esc and then the key
 (Esc t, Esc q, Esc Tab, Esc h, Esc s, Esc m, Esc x, Esc f, Esc space,
-Esc r).
+Esc r, Esc v, Esc n, Esc d, Esc 1 ... Esc 8).
 Alt+[ and Alt+] do NOT work there: Esc then [ is how a terminal starts
 every arrow and function key, so they are not available over serial. Snap
 by dragging, or with a real keyboard.
 
 Alt+Tab
 -------
-Hold Alt and press Tab: a card for each window of the desktop appears, most
-recently used first, minimised ones included, with its icon and title.
+Hold Alt and press Tab: a card for each window of this desktop appears, most
+recently used first, minimised ones included, with a small picture of the
+window (its icon in a narrow screen) and its title. Windows on other
+desktops are not listed: the Task View reaches them.
 Tab or the arrows move the choice (Alt+Shift+Tab goes back), and letting
 go of Alt switches to the chosen window. While the cards show, Enter
 switches at once and Esc cancels. A quick Alt+Tab switches back and forth
@@ -194,10 +203,12 @@ The taskbar
 -----------
 At the bottom, left to right:
   Start         opens the Start menu (also Alt+S)
-  windows       one button per window, in the order they were opened: the
-                one with the keyboard is marked, a minimised one is dim.
-                Click: give it the keyboard; or restore it; or, when it
-                already has the keyboard, minimise it. Middle click closes
+  Task View     a button next to Start: opens the Task View (also Alt+V)
+  windows       one button per window of this desktop, in the order they
+                were opened: the one with the keyboard is marked, a
+                minimised one is dim. Click: give it the keyboard; or
+                restore it; or, when it already has the keyboard,
+                minimise it. Middle click closes
                 the window, right click opens its window menu. The buttons
                 get narrower as windows are added, then show only the
                 icon, and past that the strip scrolls with two arrow
@@ -207,6 +218,59 @@ At the bottom, left to right:
                 clock with 'date -s' (commands/system.txt).
   last strip    a narrow strip at the far right edge: it does what Alt+H
                 does.
+
+Desktops and the Task View
+--------------------------
+There can be up to eight desktops. Each is a separate set of windows on
+the same wallpaper and icons; there is one at the start. A window belongs
+to one desktop: it opens on the desktop you are looking at, the taskbar
+lists only its windows, and Alt+Tab switches among them. Windows keep
+running while their desktop is not shown. 'tasks' shows each window's
+desktop in the DESK column (commands/desktop.txt).
+  Alt+N         make a new, empty desktop and go to it
+  Alt+1 ... 8   go to desktop 1 to 8; Alt+, and Alt+. go to the one
+                before and after (the last and the first wrap round)
+  Alt+D, 1 ... 8  send the window that has the keyboard to that desktop
+                (Esc or another key cancels); the keyboard goes to the next
+                window here
+Going to a desktop shows a label, "Desktop 2", for a moment in the lower
+middle of the screen. A number with no desktop says "no desktop 7" and
+changes nothing; Alt+N at eight desktops says "at most 8 desktops". Alt+H
+(show the desktop) works on the desktop you are on only.
+The window menu has "Move to desktop" (key D): it opens a list of
+Desktop 1 to 8 (the current one is grey) and "New desktop" (N), and the
+window goes there. The taskbar button's menu is the same menu.
+
+The Task View shows everything at once: Alt+V, Win+Tab or the Task View
+button on the taskbar opens it, the same again or Esc closes it. The screen
+dims. At the top is a strip with a small picture of each desktop (its
+number, a miniature of its windows, how many windows it has) and a dashed
+"+" tile, New desktop, while there are fewer than eight. Below, a card for
+each window of the chosen desktop, a picture of the window with its icon
+and title (a minimised window says "(min)"). The picture is made again
+about every quarter second; a window too big for memory shows its icon
+instead. The cards grow and shrink to fit: 30 windows still show, and with
+more than fit, or on a small screen, the grid scrolls (wheel, PgUp, PgDn).
+  Tab           move the keyboard between the strip and the grid
+                (Shift+Tab too); Down from the strip and Up from the first
+                row do the same
+  arrows        strip: choose a desktop (the grid shows its windows);
+                grid: choose a window (Home and End, PgUp and PgDn too)
+  Enter         strip: go to that desktop (on the "+" tile: make one);
+                grid: go to that window, on whichever desktop it is
+  Delete        grid: close the window, as its X button does (the view
+                stays); strip: remove the desktop (its windows move to the
+                one before it, or after, for the first; the last desktop
+                cannot go)
+  D, 1 ... 8    grid: send the chosen window to that desktop
+  Alt+N, Alt+1 ... 8   as everywhere: new desktop, go to a desktop
+  Esc           cancel a D; otherwise close the Task View
+The mouse: a click on a desktop's picture goes there, on "+" makes one; a
+click on a card goes to the window and closes the view; the X button on a
+hovered or chosen card closes the window (so does a middle click on the
+card); dragging a card onto a desktop's picture (or onto "+") moves the
+window there; the strip's arrows scroll it when the desktops do not fit;
+a click on the dim part, or on the taskbar, closes the view.
 
 The Start menu
 --------------
@@ -246,7 +310,8 @@ window's edge or corner (the direction you can drag). In summary:
                           right click: the window menu
   edge or corner          drag: resize
   buttons _ [] X          click; they light up under the pointer
-  taskbar                 as above: click, middle click, right click
+  taskbar                 as above: click, middle click, right click; the
+                          Task View button opens the Task View
   wallpaper and icons     click, double-click, drag, as in "The icons";
                           right click: a context menu ("Context menus")
 Everything the mouse does has a key; with no mouse nothing is missing.

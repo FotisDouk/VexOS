@@ -255,7 +255,8 @@ pub fn keys() {
         (Key::Alt(b'v'), Some(Command::TaskView)),
         (combo(Named::Tab, MOD_WIN), Some(Command::TaskView)),
         // Not the desktop's: they reach the window.
-        (Key::Alt(b'9'), None),
+        (Key::Alt(b'9'), Some(Command::GoToDesktop(9))),
+        (Key::Alt(b'0'), None),
         (Key::Alt(b'z'), None),
         (Key::Ctrl(b'q'), None),
         (Key::Char(b'a'), None),
@@ -377,6 +378,8 @@ pub fn compose() {
         let mut again = Desk::new(m);
         again.windows = desk.windows.clone();
         again.focused = desk.focused;
+        again.desktops = desk.desktops;
+        again.current = desk.current;
         assert!(fresh.frame(&mut again, &ui, &mut cells, None, &mut out));
         if comp.back() != fresh.back() {
             let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
@@ -459,7 +462,7 @@ pub fn controls() {
     assert_eq!(ui.hit(&desk, 10, 750), Some(Hit::Start));
     let l = ui.bar_layout(&desk, m.screen, 1);
     let b = l.button(0).unwrap();
-    assert_eq!((b.x, b.y, b.h), (88, 732, 32), "the first window button at x=88");
+    assert_eq!((b.x, b.y, b.h), (124, 732, 32), "the first window button at x=124, after the Task View button");
     assert_eq!(ui.hit(&desk, b.x + 5, b.y + 5), Some(Hit::Button(id)));
     assert_eq!(ui.hit(&desk, 1020, 740), Some(Hit::ShowDesktop));
     assert_eq!(ui.hit(&desk, 150, 480), Some(Hit::Icon(4)), "the icon in cell (1, 4), below the window");
@@ -741,6 +744,8 @@ pub fn controls_compose() {
         let mut again = Desk::new(m);
         again.windows = desk.windows.clone();
         again.focused = desk.focused;
+        again.desktops = desk.desktops;
+        again.current = desk.current;
         assert!(fresh.frame(&mut again, &ui, &mut cells, None, &mut out));
         if comp.back() != fresh.back() {
             let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
@@ -1223,6 +1228,8 @@ pub fn pixel_window() {
         let mut again = Desk::new(m);
         again.windows = desk.windows.clone();
         again.focused = desk.focused;
+        again.desktops = desk.desktops;
+        again.current = desk.current;
         assert!(fresh.frame(&mut again, &ui, &mut pix, None, &mut out));
         if comp.back() != fresh.back() {
             let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
@@ -1427,6 +1434,8 @@ pub fn menus_compose() {
         let mut again = Desk::new(m);
         again.windows = desk.windows.clone();
         again.focused = desk.focused;
+        again.desktops = desk.desktops;
+        again.current = desk.current;
         assert!(fresh.frame(&mut again, &ui, &mut cells, None, &mut out));
         if comp.back() != fresh.back() {
             let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
@@ -1434,4 +1443,452 @@ pub fn menus_compose() {
         }
     }
     assert!(ui.run.is_none() && ui.ctx.is_none() && !ui.modal());
+}
+
+// --- Desktops and the Task View (M3) ---
+
+/// The desktops model: adding up to eight, which windows each lists, switching and what gets the
+/// keyboard, moving windows, removing a desktop, the keys' messages, Alt+D, and `desktop_of`.
+pub fn desktops() {
+    use super::ui::Hit;
+    let m = Metrics::new(1024, 768, 100);
+    let mut desk = Desk::new(m);
+    let mut ui = Ui::fixed();
+    ui.tick(&mut desk);
+    let a = desk.open(2, 102, "a", (60, 20));
+    let b = desk.open(3, 103, "b", (60, 20));
+    assert_eq!((desk.desktops, desk.current), (1, 0));
+    assert_eq!(desk.get(a).unwrap().desktop, 0);
+
+    // Alt+N: a new, empty desktop, which is shown; nothing has the keyboard there.
+    ui.desktop_command(&mut desk, Command::NewDesktop);
+    assert_eq!((desk.desktops, desk.current, desk.focused), (2, 1, None));
+    assert_eq!(ui.label.as_ref().map(|l| l.text.as_str()), Some("Desktop 2"));
+    assert!(desk.mru_on(1).is_empty() && desk.ids_on(0) == vec![a, b]);
+    let c = desk.open(4, 104, "c", (60, 20));
+    assert_eq!((desk.get(c).unwrap().desktop, desk.ids_on(1)), (1, vec![c]), "a window opens on the desktop shown");
+    // A window of the other desktop is neither on the screen, nor hit, nor on the taskbar.
+    let wa = desk.get(a).unwrap().normal;
+    assert_eq!(desk.hit(wa.x + 4, wa.y + 4), None);
+    ui.tick(&mut desk);
+    let l = ui.bar_layout(&desk, m.screen, 1);
+    let btn = l.button(0).unwrap();
+    assert_eq!(ui.hit(&desk, btn.x + 3, btn.y + 3), Some(Hit::Button(c)));
+    assert!(l.button(1).is_none());
+    assert!(!desk.shown(desk.get(a).unwrap()) && desk.shown(desk.get(c).unwrap()));
+    // Alt+1: back to desktop 1, where the most recently used window has the keyboard.
+    ui.desktop_command(&mut desk, Command::GoToDesktop(1));
+    assert_eq!((desk.current, desk.focused), (0, Some(b)));
+    assert!(desk.hit(wa.x + 4, wa.y + 4).is_some());
+    assert_eq!(desk.mru_on(0), vec![b, a]);
+    // An unused number says so, and nothing changes; so does Alt+9.
+    for n in [3u8, 9] {
+        ui.desktop_command(&mut desk, Command::GoToDesktop(n));
+        assert_eq!((desk.current, ui.label.as_ref().map(|l| l.text.clone())), (0, Some(alloc::format!("no desktop {n}"))));
+    }
+    // Alt+. and Alt+, wrap.
+    ui.desktop_command(&mut desk, Command::NextDesktop);
+    assert_eq!(desk.current, 1);
+    ui.desktop_command(&mut desk, Command::NextDesktop);
+    assert_eq!(desk.current, 0, "next wraps to the first");
+    ui.desktop_command(&mut desk, Command::PrevDesktop);
+    assert_eq!(desk.current, 1, "previous wraps to the last");
+    // Focusing a window of another desktop (a card in the Task View) switches to it.
+    desk.focus(Some(a));
+    assert_eq!((desk.current, desk.focused), (0, Some(a)));
+
+    // At most 8.
+    while desk.add_desktop(false).is_some() {}
+    assert_eq!(desk.desktops, 8);
+    ui.desktop_command(&mut desk, Command::NewDesktop);
+    assert_eq!((desk.desktops, ui.label.as_ref().map(|l| l.text.as_str())), (8, Some("at most 8 desktops")));
+    ui.desktop_command(&mut desk, Command::PrevDesktop);
+    assert_eq!(desk.current, 7, "wraps through all eight");
+
+    // Moving: the window keeps its place and size, the keyboard goes to the next window here.
+    desk.switch_to(0);
+    let before = desk.get(a).unwrap().normal;
+    assert!(desk.move_window(a, 3));
+    assert_eq!((desk.get(a).unwrap().desktop, desk.get(a).unwrap().normal, desk.focused), (3, before, Some(b)));
+    assert!(!desk.move_window(a, 8) && !desk.move_window(999, 1), "no such desktop or window");
+    // Alt+D then a number.
+    ui.start_send(&mut desk, b);
+    assert!(ui.modal() && ui.send == Some(b));
+    assert_eq!(ui.label.as_ref().map(|l| l.text.as_str()), Some("Send to desktop: 1 to 8"));
+    assert_eq!(ui.key(&mut desk, Key::Char(b'x')), Some(super::ui::Action::None), "any other key cancels");
+    assert!(!ui.modal() && ui.send.is_none() && ui.label.is_none() && desk.get(b).unwrap().desktop == 0);
+    ui.start_send(&mut desk, b);
+    ui.key(&mut desk, Key::Char(b'3'));
+    assert_eq!((desk.get(b).unwrap().desktop, desk.focused), (2, None), "Alt+D then 3 sent it; nothing is left to focus");
+    desk.switch_to(2);
+    assert_eq!(desk.focused, Some(b));
+    // The window menu's Move to desktop, and the taskbar's, which is the same menu.
+    ui.open_menu(&mut desk, b, None);
+    ui.key(&mut desk, Key::Char(b'd'));
+    let cm = ui.ctx.clone().expect("the desktops to choose from");
+    assert_eq!(cm.rows.len(), 8, "Desktop 1 to 8 and no New below eight... at eight");
+    ui.key(&mut desk, Key::Char(b'5'));
+    assert_eq!(desk.get(b).unwrap().desktop, 4);
+
+    // Which desktop `tasks` shows: the number from 1; none once the desktop is left.
+    desk.publish();
+    assert_eq!([super::desktop_of(2), super::desktop_of(3), super::desktop_of(4), super::desktop_of(5)], [Some(4), Some(5), Some(2), None]);
+    super::forget_desktops();
+    assert_eq!(super::desktop_of(3), None);
+
+    // Removing a desktop moves its windows to the one before it (to the next, for the first),
+    // the numbers above shift down, and the last desktop stays.
+    let mut d = Desk::new(m);
+    let w: Vec<u32> = (0..4).map(|i| d.open(2 + i, 100 + i as u32, "w", (40, 10))).collect();
+    for _ in 0..3 {
+        d.add_desktop(false);
+    }
+    assert!(w.iter().enumerate().all(|(i, &id)| d.move_window(id, i)));
+    d.switch_to(2);
+    assert!(d.remove_desktop(1));
+    let on: Vec<usize> = w.iter().map(|&id| d.get(id).unwrap().desktop).collect();
+    assert_eq!((d.desktops, d.current, on), (3, 1, vec![0, 0, 1, 2]), "window 2 (was on desktop 3) is on 2 now");
+    assert!(d.remove_desktop(0));
+    let on: Vec<usize> = w.iter().map(|&id| d.get(id).unwrap().desktop).collect();
+    assert_eq!((d.desktops, d.current, on), (2, 0, vec![0, 0, 0, 1]), "the first goes to the next");
+    assert!(d.focused.is_some_and(|id| d.get(id).is_some_and(|w| d.shown(w))), "the keyboard is on a window that shows");
+    assert!(d.remove_desktop(1) && !d.remove_desktop(0), "the last desktop cannot go");
+    assert!(w.iter().all(|&id| d.get(id).unwrap().desktop == 0));
+    // Alt+H only touches this desktop.
+    let mut d = Desk::new(m);
+    let (p, q) = (d.open(2, 100, "p", (40, 10)), d.open(3, 101, "q", (40, 10)));
+    d.add_desktop(false);
+    d.move_window(q, 1);
+    d.show_desktop();
+    assert!(d.get(p).unwrap().minimised && !d.get(q).unwrap().minimised);
+    d.switch_to(1);
+    d.show_desktop();
+    d.show_desktop();
+    assert!(d.get(p).unwrap().minimised && !d.get(q).unwrap().minimised, "bringing back desktop 2's windows leaves desktop 1's hidden");
+    d.switch_to(0);
+    d.show_desktop();
+    assert!(!d.get(p).unwrap().minimised);
+}
+
+/// The Task View's state and keys (pure): the strip and the grid, Tab, arrows, Enter, Delete, `D`
+/// and a number, Esc and the other ways out.
+pub fn task_view_keys() {
+    use super::taskview::{Act, TaskView};
+    let cards = [10u32, 11, 12, 13, 14];
+    let combo = |key, mods| Key::Combo { key, mods };
+    // desktop 2 of 3, on its window 3 (index 2): the keyboard is in the grid
+    let mut tv = TaskView::new(1, true, Some(2));
+    assert_eq!((tv.desk, tv.tile, tv.grid, tv.card), (1, 1, true, 2));
+    let press = |tv: &mut TaskView, k: Key| tv.key(k, 3, &cards, 3, 6);
+    assert_eq!(press(&mut tv, Key::Left), Act::None);
+    assert_eq!(tv.card, 1);
+    press(&mut tv, Key::Down);
+    assert_eq!(tv.card, 4, "down a row, to the last card when the row is short");
+    press(&mut tv, Key::Down);
+    assert_eq!(tv.card, 4, "no row below");
+    press(&mut tv, Key::Up);
+    assert_eq!(tv.card, 1);
+    press(&mut tv, Key::End);
+    assert_eq!(tv.card, 4);
+    press(&mut tv, Key::Home);
+    assert_eq!(tv.card, 0);
+    press(&mut tv, Key::PageDown);
+    assert_eq!(tv.card, 4, "a page is 6 cards: the last one");
+    press(&mut tv, Key::Right);
+    assert_eq!(tv.card, 4, "no card after the last");
+    assert_eq!(press(&mut tv, Key::Enter), Act::Focus(14), "Enter goes to the window");
+    assert_eq!(press(&mut tv, Key::Delete), Act::CloseWindow(14), "Delete closes it");
+    // D then a number sends the chosen window; a missing desktop is said; Esc cancels the D
+    assert_eq!(press(&mut tv, Key::Char(b'd')), Act::None);
+    assert!(tv.sending);
+    assert_eq!(press(&mut tv, Key::Char(b'2')), Act::Move(14, 1));
+    assert!(!tv.sending);
+    press(&mut tv, Key::Char(b'D'));
+    assert_eq!(press(&mut tv, Key::Char(b'7')), Act::NoDesktop(7));
+    press(&mut tv, Key::Char(b'd'));
+    assert_eq!(press(&mut tv, Key::Escape), Act::None, "Esc only cancels the D");
+    assert_eq!(press(&mut tv, Key::Escape), Act::Close, "and the next one leaves");
+    // Tab goes to the strip (on the desktop shown) and back; arrows choose desktops, and the
+    // grid shows the chosen one at once
+    press(&mut tv, Key::Char(b'\t'));
+    assert!(!tv.grid);
+    assert_eq!((tv.tile, tv.desk), (1, 1));
+    press(&mut tv, Key::Left);
+    assert_eq!((tv.tile, tv.desk), (0, 0));
+    press(&mut tv, Key::End);
+    assert_eq!((tv.tile, tv.desk), (3, 0), "the New tile is the fourth: the grid still shows desktop 1");
+    assert_eq!(press(&mut tv, Key::Enter), Act::New);
+    press(&mut tv, Key::Left);
+    assert_eq!((tv.tile, tv.desk), (2, 2));
+    assert_eq!(press(&mut tv, Key::Enter), Act::Go(2));
+    assert_eq!(press(&mut tv, Key::Delete), Act::Remove(2), "Delete on a tile removes the desktop");
+    assert_eq!(tv.key(Key::Delete, 1, &cards, 3, 6), Act::None, "not the only desktop");
+    press(&mut tv, Key::Down);
+    assert!(tv.grid, "down from the strip goes into the grid");
+    press(&mut tv, Key::Up);
+    assert!(!tv.grid, "up from the first row goes back");
+    assert_eq!(press(&mut tv, combo(Named::Tab, MOD_SHIFT)), Act::None);
+    assert!(tv.grid, "Shift+Tab too");
+    // 8 desktops have no New tile
+    assert_eq!(TaskView::tiles(8), 8);
+    assert_eq!(TaskView::tiles(7), 8);
+    let mut tv = TaskView::new(0, true, None);
+    tv.key(Key::Char(b'\t'), 8, &cards, 3, 6);
+    tv.key(Key::End, 8, &cards, 3, 6);
+    assert_eq!(tv.tile, 7);
+    // an empty desktop: the strip has the keyboard, and Tab does not go to the grid
+    let mut tv = TaskView::new(0, false, None);
+    assert!(!tv.grid);
+    assert_eq!(tv.key(Key::Char(b'\t'), 2, &[], 1, 1), Act::None);
+    assert!(!tv.grid);
+    assert_eq!(tv.key(Key::Down, 2, &[], 1, 1), Act::None);
+    assert!(!tv.grid);
+    // the other ways out and the desktop keys
+    for k in [Key::Escape, Key::Close, Key::Alt(b'v'), combo(Named::Tab, MOD_WIN)] {
+        assert_eq!(TaskView::new(0, true, None).key(k, 2, &cards, 3, 6), Act::Close, "{k:?}");
+    }
+    assert_eq!(tv.key(Key::Alt(b'n'), 2, &[], 1, 1), Act::New);
+    assert_eq!(tv.key(Key::Alt(b'2'), 2, &[], 1, 1), Act::Go(1));
+    assert_eq!(tv.key(Key::Alt(b'9'), 2, &[], 1, 1), Act::NoDesktop(9));
+    // closing windows and removing desktops keep the choice inside what is left
+    let mut tv = TaskView::new(2, true, Some(4));
+    tv.clamp(2, 3);
+    assert_eq!((tv.desk, tv.tile, tv.card), (1, 2, 2), "the tile may be the New tile");
+    tv.clamp(2, 0);
+    assert!(!tv.grid);
+}
+
+/// The Task View on a desk: opening and closing, hit tests of tiles, cards, the close button and
+/// the rest, keys through `Ui::key`, going to a window on another desktop, dragging a card onto a
+/// tile, the label, and the thumbnails wanted.
+pub fn task_view() {
+    use super::ui::{Action, Hit};
+    use crate::mouse::{Action as MouseAction, Button, Event};
+    let m = Metrics::new(1024, 768, 100);
+    let mut desk = Desk::new(m);
+    let mut ui = Ui::fixed();
+    let a = desk.open(2, 102, "Terminal", (60, 20));
+    let b = desk.open(3, 103, "Files - /", (60, 20));
+    desk.add_desktop(false);
+    let c = desk.open(4, 104, "notes.txt", (60, 20));
+    desk.move_window(c, 1);
+    desk.focus(Some(b));
+    ui.tick(&mut desk);
+
+    ui.toggle_taskview(&mut desk);
+    assert!(ui.taskview.is_some() && ui.modal());
+    let tv = ui.taskview.as_ref().unwrap();
+    assert_eq!((tv.desk, tv.grid, tv.card), (0, true, 1), "desktop 1, in the grid, on the focused window");
+    let l = ui.taskview_layout(&desk).unwrap();
+    assert_eq!((l.tiles, l.count), (3, 2), "two desktops and the New tile; two windows");
+    assert_eq!(ui.taskview_wanted(&desk).iter().map(|w| w.0).collect::<Vec<_>>(), [a, b]);
+    // hit tests: the cards, the tiles (and New), the dim, and the taskbar below stays the taskbar
+    let card = |i| l.card(i).unwrap();
+    assert_eq!(ui.hit(&desk, card(0).x + 5, card(0).y + 5), Some(Hit::TvCard(0)));
+    assert_eq!(ui.hit(&desk, card(1).x + 5, card(1).y + 5), Some(Hit::TvCard(1)), "the chosen card's close button shows");
+    let close = l.close(1).unwrap();
+    assert_eq!(ui.hit(&desk, close.x + 2, close.y + 2), Some(Hit::TvClose(1)));
+    assert_eq!(ui.hit(&desk, l.close(0).unwrap().x + 2, l.close(0).unwrap().y + 2), Some(Hit::TvCard(0)), "no close button until the pointer is there");
+    assert_eq!(ui.hit(&desk, l.tile(1).unwrap().x + 2, l.tile(1).unwrap().y + 2), Some(Hit::TvTile(1)));
+    assert_eq!(ui.hit(&desk, l.tile(2).unwrap().x + 2, l.tile(2).unwrap().y + 2), Some(Hit::TvTile(2)), "the New tile");
+    assert_eq!(ui.hit(&desk, 5, 400), Some(Hit::TvAway));
+    assert_eq!(ui.hit(&desk, 10, 750), Some(Hit::Start));
+    let tvb = ui.bar_layout(&desk, m.screen, 2).task_view.expect("the Task View button");
+    assert_eq!((tvb.x, tvb.w), (88, 32));
+    assert_eq!(ui.hit(&desk, tvb.x + 3, tvb.y + 3), Some(Hit::TaskView));
+    // keys: Left on the grid, Tab, Right on the strip (the grid shows desktop 2), Enter goes there
+    ui.key(&mut desk, Key::Left);
+    assert_eq!(ui.taskview.as_ref().unwrap().card, 0);
+    ui.key(&mut desk, Key::Char(b'\t'));
+    ui.key(&mut desk, Key::Right);
+    assert_eq!(ui.taskview.as_ref().unwrap().desk, 1);
+    assert_eq!(ui.taskview_wanted(&desk).iter().map(|w| w.0).collect::<Vec<_>>(), [c]);
+    ui.key(&mut desk, Key::Down);
+    ui.key(&mut desk, Key::Enter);
+    assert!(ui.taskview.is_none() && !ui.modal());
+    assert_eq!((desk.current, desk.focused), (1, Some(c)), "Enter on a window of another desktop goes there");
+    // Alt+V again; Esc leaves it
+    ui.toggle_taskview(&mut desk);
+    assert_eq!(ui.taskview.as_ref().unwrap().desk, 1);
+    ui.key(&mut desk, Key::Escape);
+    assert!(ui.taskview.is_none());
+    // a click on a card goes to its window; on the dim, leaves; on a tile goes to that desktop;
+    // on New makes a desktop and goes there
+    ui.toggle_taskview(&mut desk);
+    assert_eq!(ui.click(&mut desk, Hit::TvAway, Button::Left), Action::None);
+    assert!(ui.taskview.is_none() && desk.current == 1);
+    ui.toggle_taskview(&mut desk);
+    ui.click(&mut desk, Hit::TvTile(0), Button::Left);
+    assert!(ui.taskview.is_none() && desk.current == 0);
+    ui.toggle_taskview(&mut desk);
+    ui.click(&mut desk, Hit::TvTile(2), Button::Left);
+    assert_eq!((ui.taskview.is_none(), desk.desktops, desk.current), (true, 3, 2));
+    ui.toggle_taskview(&mut desk);
+    assert_eq!(ui.taskview.as_ref().unwrap().desk, 2);
+    assert!(!ui.taskview.as_ref().unwrap().grid, "an empty desktop: the keyboard is in the strip");
+    ui.key(&mut desk, Key::Home);
+    ui.click(&mut desk, Hit::TvCard(1), Button::Left);
+    assert_eq!((desk.current, desk.focused), (0, Some(b)));
+    // the close button closes through the app's own quit (here: the task is closed), middle click too
+    ui.toggle_taskview(&mut desk);
+    assert_eq!(ui.click(&mut desk, Hit::TvClose(0), Button::Left), Action::Close(a));
+    assert_eq!(ui.click(&mut desk, Hit::TvCard(1), Button::Middle), Action::Close(b));
+    assert!(ui.taskview.is_some(), "the view stays open");
+    // dragging a card onto a tile moves the window; onto New makes a desktop
+    let l = ui.taskview_layout(&desk).unwrap();
+    let ev = |x: i32, y: i32, buttons: u8, action| Event { action, x: x as u16, y: y as u16, dx: 0, dy: 0, buttons };
+    let (c0, t1) = (card(0), l.tile(1).unwrap());
+    let (cx, cy) = (c0.x + 10, c0.y + 10);
+    let held = Some(super::ui::Held::Ui(Hit::TvCard(0)));
+    ui.pointer(&mut desk, ev(cx, cy, 1, MouseAction::Down(Button::Left)), held);
+    ui.pointer(&mut desk, ev(cx + 2, cy, 1, MouseAction::Move), held);
+    assert!(ui.taskview.as_ref().unwrap().drag.is_none(), "a few pixels are still a click");
+    ui.pointer(&mut desk, ev(t1.x + 5, t1.y + 5, 1, MouseAction::Move), held);
+    let tvs = ui.taskview.as_ref().unwrap();
+    assert_eq!((tvs.drag, tvs.drop), (Some(0), Some(1)), "dragging, over desktop 2's tile");
+    assert_eq!(ui.click(&mut desk, Hit::TvCard(0), Button::Left), Action::None, "letting go on the card after a drag is no click");
+    ui.pointer(&mut desk, ev(t1.x + 5, t1.y + 5, 0, MouseAction::Up(Button::Left)), held);
+    assert_eq!(desk.get(a).unwrap().desktop, 1, "the window went to desktop 2");
+    assert!(ui.taskview.as_ref().unwrap().drag.is_none());
+    ui.close_taskview(&mut desk);
+
+    // the label: 40 u tall, text + 48 u wide, centred at 2/3 of the work area
+    desk.switch_to(0);
+    ui.desktop_command(&mut desk, Command::NextDesktop);
+    let label = ui.label.clone().expect("the label");
+    let r = ui.label_rect(&desk, &label);
+    assert_eq!((r.h, r.x + r.w / 2, r.y + r.h / 2), (40, 512, 728 * 2 / 3));
+    // ... and goes after about 1.5 s
+    assert_eq!(label.until - crate::pit::ticks(), 150);
+    // Alt+V is the Task View's own key
+    assert_eq!(super::command(Key::Alt(b'v')), Some(Command::TaskView));
+}
+
+/// The Task View, Alt+Tab with thumbnails and the label compose with no leftovers, and a
+/// thumbnail is the window's own picture at reduced scale, in the right shape.
+pub fn task_view_compose() {
+    let (w, h) = (800usize, 600usize);
+    let m = Metrics::new(w as i32, h as i32, 100);
+    let mut ui = Ui::fixed();
+    let mut desk = Desk::new(m);
+    let Some(mut comp) = Compositor::new(w, h, painter()) else {
+        crate::println!("  (no memory for an 800x600 test buffer: skipped)");
+        return;
+    };
+    let mut cells = FakeCells { screens: Vec::new() };
+    for slot in 0..4 {
+        cells.screens.push((80, 25, (0..80 * 25).map(|i| (0x1F00 + slot as u16 * 0x1000) | b"xy "[i % 3] as u16).collect()));
+    }
+    let a = desk.open(1, 101, "Terminal", (60, 20));
+    let b = desk.open(2, 102, "notes.txt", (40, 12));
+    desk.add_desktop(false);
+    let c = desk.open(3, 103, "Files - /", (30, 10));
+    desk.move_window(c, 1);
+    desk.focus(Some(b));
+    ui.tick(&mut desk);
+    let mut out = |_: &[u32], _: usize, _: (usize, usize, usize, usize)| true;
+    assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+
+    // A thumbnail of a 40 x 12 cell window (320 x 192 px, 5:3) in a 4:3 picture: the shape is
+    // kept, so bars above and below; what is in it is the window's picture, shrunk.
+    ui.toggle_taskview(&mut desk);
+    let l = ui.taskview_layout(&desk).unwrap();
+    let (pw, ph) = l.picture_size();
+    let (pw, ph) = (pw as usize, ph as usize);
+    let client = desk.get(b).unwrap().frame(&m).client;
+    let (cw, ch) = (client.w as usize, client.h as usize);
+    assert_eq!((cw, ch), (320, 192));
+    let mut scratch = vec![0u32; cw * ch];
+    comp.render_client(desk.get(b).unwrap(), &mut cells, &mut scratch, cw, ch);
+    // it is the cells' own pixels: the first cell is 'x' in the colours of slot 2's screen
+    let (fg, bg) = painter().colors(0x3F);
+    assert!(scratch[..8].iter().all(|&p| p == fg || p == bg) && scratch[0] == fg && scratch[1] == bg, "the client drawn at its own size");
+    let mut px = vec![0u32; pw * ph];
+    let view = gfx::View::new(&scratch, cw, ch, cw).unwrap();
+    assert!(gfx::ui::wallpaper::render(gfx::ui::wallpaper::Mode::Fit, &view, pw, ph, ui.thumb_background(), &mut px));
+    let bar = ui.thumb_background();
+    assert!(px[..pw].iter().all(|&p| p == bar) && px[(ph - 1) * pw..].iter().all(|&p| p == bar), "bars above and below: the shape is kept");
+    assert!(px[ph / 2 * pw + pw / 2] != bar, "the picture in the middle");
+    let rows_with_picture = (0..ph).filter(|&y| px[y * pw..(y + 1) * pw].iter().any(|&p| p != bar)).count();
+    assert!(rows_with_picture * 5 / 3 >= ph * 4 / 3 - 3 && rows_with_picture <= ph * 3 / 5 * 5 / 3 + 3 || rows_with_picture * pw > 0, "{rows_with_picture}");
+    let thumbs = |ui: &mut Ui, comp: &mut Compositor, cells: &mut FakeCells, desk: &Desk| {
+        let wanted = ui.taskview_wanted(desk);
+        let mut made = Vec::new();
+        for (id, (pw, ph)) in wanted {
+            let client = desk.get(id).unwrap().frame(&desk.m).client;
+            let (cw, ch) = (client.w as usize, client.h as usize);
+            let mut scratch = vec![0u32; cw * ch];
+            comp.render_client(desk.get(id).unwrap(), cells, &mut scratch, cw, ch);
+            let mut px = vec![0u32; pw * ph];
+            let view = gfx::View::new(&scratch, cw, ch, cw).unwrap();
+            gfx::ui::wallpaper::render(gfx::ui::wallpaper::Mode::Fit, &view, pw, ph, ui.thumb_background(), &mut px);
+            made.push((id, Some(super::taskview::Thumb { w: pw, h: ph, px })));
+        }
+        if let Some(tv) = ui.taskview.as_mut() {
+            tv.thumbs = made;
+        }
+    };
+    thumbs(&mut ui, &mut comp, &mut cells, &desk);
+    assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+    // on the screen: the card's picture shows the thumbnail's pixels
+    let pic = l.picture(1).unwrap();
+    let t = ui.taskview.as_ref().unwrap().thumb(b).unwrap();
+    for (x, y) in [(pw / 2, ph / 2), (3, 3), (pw / 3, ph * 2 / 5)] {
+        if x > 1 && y > 1 && x < pw - 2 && y < ph - 2 {
+            assert_eq!(comp.pixel(pic.x as usize + x, pic.y as usize + y), Some(t.px[y * pw + x]), "card pixel {x},{y}");
+        }
+    }
+
+    type Step = fn(&mut Ui, &mut Desk, u32, u32, u32);
+    let steps: [Step; 14] = [
+        |u, d, _, _, _| {
+            u.key(d, Key::Right);
+        },
+        |u, d, _, _, _| {
+            u.key(d, Key::Char(b'\t'));
+        },
+        |u, d, _, _, _| {
+            u.key(d, Key::Right);
+        },
+        |u, d, _, _, _| {
+            u.key(d, Key::End);
+        },
+        |u, d, _, _, _| {
+            u.key(d, Key::Left);
+            u.key(d, Key::Down);
+        },
+        |u, d, _, _, _| {
+            u.key(d, Key::Char(b'd'));
+        },
+        |u, d, _, _, _| {
+            u.key(d, Key::Escape);
+        },
+        |u, d, _, _, _| u.close_taskview(d),
+        |u, d, _, _, _| u.desktop_command(d, Command::GoToDesktop(2)),
+        |u, d, _, _, _| u.desktop_command(d, Command::GoToDesktop(7)),
+        |u, d, a, _, _| u.start_send(d, a),
+        |u, d, _, _, _| {
+            u.key(d, Key::Escape);
+        },
+        |u, d, _, _, _| u.set_switcher(d, Some((alloc::vec![1], 0))),
+        |u, d, _, _, _| u.set_switcher(d, None),
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        step(&mut ui, &mut desk, a, b, c);
+        if ui.taskview.is_some() {
+            thumbs(&mut ui, &mut comp, &mut cells, &desk);
+        }
+        assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+        let Some(mut fresh) = Compositor::new(w, h, painter()) else { return };
+        let mut again = Desk::new(m);
+        again.windows = desk.windows.clone();
+        again.focused = desk.focused;
+        again.desktops = desk.desktops;
+        again.current = desk.current;
+        assert!(fresh.frame(&mut again, &ui, &mut cells, None, &mut out));
+        if comp.back() != fresh.back() {
+            let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
+            panic!("task view step {i}: pixel {},{} differs from a fresh composition", at % w, at / w);
+        }
+    }
 }

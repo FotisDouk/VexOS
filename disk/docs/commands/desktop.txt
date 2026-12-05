@@ -44,19 +44,21 @@ tasks  (also: ps)                                    list the tasks
 -------------------------------------------------------------------
   tasks
 One line per task, for example:
-      ID  STATE    MEMORY  NAME
-       0  waiting  -       desktop
-    *  1  running  -       tasks
-       2  waiting  slot 1  clock
+      ID  STATE    MEMORY  DESK  NAME
+       0  waiting  -       -     desktop
+    *  1  running  -       1     tasks
+       2  waiting  slot 1  2     clock
     (* = in front; MEMORY = the program slot of a running program)
+    (DESK = the number of the desktop its window is on)
 ID is the task's number; 0 is the boot shell, called "desktop" while
 the desktop runs. On the windowed desktop every task but 0 has a window,
 and its title is the name shown here. STATE is one of: running (the task
 giving this list), ready (waiting for its turn on the processor), waiting
 (for a key or a timer), ended (being cleaned up). MEMORY is the program
-slot of a task that runs a program (programs.txt). '*' marks the task in
-front, which gets the keys. A terminal is listed under the command it is
-running, or "Terminal" while it waits at the prompt.
+slot of a task that runs a program (programs.txt). DESK is the desktop
+its window is on, 1 to 8 (desktop.txt), and - when it has no window. '*'
+marks the task in front, which gets the keys. A terminal is listed under
+the command it is running, or "Terminal" while it waits at the prompt.
 
 kill                                                    close tasks
 -------------------------------------------------------------------

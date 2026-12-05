@@ -42,7 +42,7 @@ pub(super) fn cmd_tasks(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
     }
     let current = task::current();
     let foreground = task::foreground();
-    writeln!(out, "    ID  STATE    MEMORY  NAME")?;
+    writeln!(out, "    ID  STATE    MEMORY  DESK  NAME")?;
     for t in task::list() {
         let state = match t.state {
             _ if t.slot == current => "running",
@@ -55,10 +55,15 @@ pub(super) fn cmd_tasks(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
             Some(slot) => alloc::format!("slot {slot}"),
             None => alloc::string::String::from("-"),
         };
+        let desk = match crate::wm::desktop_of(t.slot) {
+            Some(d) => alloc::format!("{d}"),
+            None => alloc::string::String::from("-"),
+        };
         let mark = if t.slot == foreground { '*' } else { ' ' };
-        writeln!(out, "  {mark}{:>3}  {state:<8} {memory:<7} {}", t.id, t.name)?;
+        writeln!(out, "  {mark}{:>3}  {state:<8} {memory:<7} {desk:<5} {}", t.id, t.name)?;
     }
     writeln!(out, "(* = in front; MEMORY = the program slot of a running program)")?;
+    writeln!(out, "(DESK = the number of the desktop its window is on)")?;
     Ok(())
 }
 

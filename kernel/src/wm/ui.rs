@@ -24,6 +24,7 @@ use super::geom::{self, Frame, Metrics, Part, Placement, BOTTOM, RIGHT};
 use super::icons::{self, Icons};
 use super::wallpaper::{self as picture, Prepared};
 use super::runbox::{self, RunBox};
+use super::taskview::{self, TaskView, Thumb};
 use super::{Command, Desk, Window};
 use crate::desktop::home::{Action as IconAction, DESKTOP_DIR};
 use crate::desktop::launch::{self, Launch};
@@ -35,6 +36,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use gfx::ui::window::{self as chrome, Button as ButtonLook, Chrome};
+use gfx::ui::taskview as gtv;
 use gfx::ui::{bevel, deskicon, dialog, focus_ring, menu, startmenu, switcher, taskbar, wallpaper, Edge, Look, Scale, UiText, Weight};
 use gfx::uifont::{UiFont, UI_FONT_DATA};
 use gfx::{Canvas, Font, Rect};
@@ -73,6 +75,16 @@ pub enum Hit {
     Icon(usize),
     /// A row of a context menu.
     CtxRow(usize),
+    /// The Task View button on the taskbar.
+    TaskView,
+    /// In the Task View: a desktop's tile (the New tile is number `desktops`), a window's card,
+    /// a card's close button, the strip's arrows, and the dimmed rest.
+    TvTile(usize),
+    TvCard(usize),
+    TvClose(usize),
+    TvBack,
+    TvForward,
+    TvAway,
 }
 
 /// What a click on the desktop's controls asks the manager to do.
@@ -149,7 +161,21 @@ pub enum CtxTarget {
     Wallpaper,
     /// An entry of the Files window of this task slot (its picks go to it as keys).
     Files(usize),
+    /// "Move to desktop" for this window.
+    MoveWindow(u32),
 }
+
+/// A short message in a box (the desktop-switch label, section 8 of the design): the desktop's
+/// name after a switch, or why something did not happen. Shown for 1.5 s (`until`, in ticks), or
+/// until it is taken away (`u64::MAX`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Label {
+    pub text: String,
+    pub until: u64,
+}
+
+/// How long the desktop-switch label shows (ticks).
+const LABEL_TICKS: u64 = 150;
 
 /// The open context menu.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -207,7 +233,8 @@ const MOVE: usize = 1;
 const SIZE: usize = 2;
 const MINIMISE: usize = 3;
 const MAXIMISE: usize = 4;
-const CLOSE: usize = 6;
+const MOVE_TO: usize = 6;
+const CLOSE: usize = 8;
 
 /// What a window's title shows while it is moved or sized by keys.
 pub const MOVING: &str = "Move: arrows, Enter ok, Esc cancel";
@@ -240,6 +267,17 @@ pub struct Ui {
     pub run: Option<RunBox>,
     pub run_history: Vec<String>,
     pub keymove: Option<KeyMove>,
+    /// The Task View, while it is open, and the wallpaper at a tile's size for its strip.
+    pub taskview: Option<TaskView>,
+    tv_wall: Option<Thumb>,
+    /// The desktop-switch label, or a message in the same box.
+    pub label: Option<Label>,
+    /// Alt+D: the window to send, until a desktop number comes.
+    pub send: Option<u32>,
+    /// The thumbnails on Alt+Tab's cards (by window id), made when it opens.
+    pub switcher_thumbs: Vec<(u32, Thumb)>,
+    /// Where the left button went down last (a drag in the Task View starts a few pixels away).
+    press: (i32, i32),
     /// A title bar is dragged to an edge: where the window would go.
     pub snap: Option<(Placement, Rect)>,
     hover: Option<Over>,
@@ -357,6 +395,12 @@ impl Ui {
             run: None,
             run_history: Vec::new(),
             keymove: None,
+            taskview: None,
+            tv_wall: None,
+            label: None,
+            send: None,
+            switcher_thumbs: Vec::new(),
+            press: (0, 0),
             snap: None,
             hover: None,
             pressed: None,
@@ -385,7 +429,7 @@ impl Ui {
 
     /// Something of the desktop's own has the keyboard: every key goes to the manager.
     pub fn modal(&self) -> bool {
-        self.question.is_some() || self.switcher.is_some() || self.start.is_some() || self.menu.is_some() || self.ctx.is_some() || self.run.is_some() || self.keymove.is_some()
+        self.question.is_some() || self.switcher.is_some() || self.start.is_some() || self.menu.is_some() || self.ctx.is_some() || self.run.is_some() || self.keymove.is_some() || self.taskview.is_some() || self.send.is_some()
     }
 
     fn set_modal(&self) {
@@ -400,11 +444,9 @@ impl Ui {
         Rect::new(s.x, s.y + s.h - m.taskbar, s.w, m.taskbar)
     }
 
-    /// The windows' taskbar buttons, in the order they were opened.
+    /// The taskbar buttons: the windows of the current desktop, in the order they were opened.
     fn bar_ids(desk: &Desk) -> Vec<u32> {
-        let mut ids: Vec<u32> = desk.windows.iter().map(|w| w.id).collect();
-        ids.sort_unstable();
-        ids
+        desk.ids_on(desk.current)
     }
 
     fn clock_lines(&self) -> Vec<&[u8]> {
@@ -415,7 +457,7 @@ impl Ui {
     pub fn bar_layout(&self, desk: &Desk, screen: Rect, count: usize) -> taskbar::Layout {
         let s = scale(desk);
         let clock_w = taskbar::clock_width(&self.text(s, None), s, &self.clock_lines());
-        taskbar::Layout::new(screen, s, count, self.bar_first, false, clock_w)
+        taskbar::Layout::new(screen, s, count, self.bar_first, true, clock_w)
     }
 
     pub fn start_rect(&self, desk: &Desk) -> Rect {
@@ -454,7 +496,7 @@ impl Ui {
         Rect::new(menu.x + menu.w, y as i32, s.px(FLYOUT_W), h as i32)
     }
 
-    fn menu_entries(win: &Window) -> [menu::Entry<'static>; 7] {
+    fn menu_entries(win: &Window) -> [menu::Entry<'static>; 9] {
         use menu::Entry::{Item, Separator};
         let normal = win.place == Placement::Normal;
         [
@@ -463,6 +505,8 @@ impl Ui {
             Item { label: b"Size", key: b's', hint: b"", disabled: !normal },
             Item { label: b"Minimise", key: b'n', hint: b"Alt+M", disabled: false },
             Item { label: b"Maximise", key: b'x', hint: b"Alt+X", disabled: !normal },
+            Separator,
+            Item { label: b"Move to desktop", key: b'd', hint: b"Alt+D", disabled: false },
             Separator,
             Item { label: b"Close", key: b'c', hint: b"Alt+Q", disabled: false },
         ]
@@ -656,12 +700,27 @@ impl Ui {
         }
         if let Some((list, at)) = &self.switcher {
             let l = switcher::Layout::new(mv(m.work()), s, list.len(), *at);
+            let pic = switcher::picture_size(s);
             let cards: Vec<switcher::Card> = list
                 .iter()
                 .filter_map(|&id| desk.get(id))
-                .map(|w| switcher::Card { title: w.title.as_bytes(), icon: window_icon(w), minimised: w.minimised })
+                .map(|w| {
+                    let thumb = self.switcher_thumbs.iter().find(|(id, _)| *id == w.id).map(|(_, t)| t);
+                    let pic = thumb.filter(|t| (t.w, t.h) == (pic.0 as usize, pic.1 as usize)).and_then(|t| gfx::View::new(&t.px, t.w, t.h, t.w));
+                    switcher::Card { title: w.title.as_bytes(), icon: window_icon(w), minimised: w.minimised, pic }
+                })
                 .collect();
             switcher::draw(c, look, &text, s, &l, &cards, *at);
+        }
+        if let Some(tv) = &self.taskview {
+            self.draw_taskview(c, desk, tv, &text, ox, oy);
+        }
+        if let Some(label) = &self.label {
+            let r = self.label_rect(desk, label);
+            gfx::ui::shadow(c, look, s, mv(r));
+            c.fill_rect(mv(r), look.switcher.bg);
+            c.rect_outline(mv(r), s.px(1), look.window_border);
+            text.draw_centered(c, Weight::Regular, mv(r), label.text.as_bytes(), look.switcher.fg);
         }
         if let Some(q) = &self.question {
             gfx::ui::darken_rect(c, look, mv(m.screen), 112);
@@ -669,6 +728,69 @@ impl Ui {
             let d = dialog::Layout { outer: mv(d.outer), client: mv(d.client), yes: mv(d.yes), no: mv(d.no), close: mv(d.close) };
             dialog::draw(c, look, &text, s, &d, OWNER, q.text.as_bytes(), q.yes, ButtonLook::Normal);
         }
+    }
+
+    /// The Task View: the strip's tiles (each desktop in miniature), the chosen desktop's cards.
+    fn draw_taskview(&self, c: &mut Canvas, desk: &Desk, tv: &TaskView, text: &UiText, ox: i32, oy: i32) {
+        let (look, s, m) = (&self.look, scale(desk), &desk.m);
+        let l = gtv::Layout::new(m.work().translate(-ox, -oy), s, Self::tv_params(desk, tv));
+        let n = desk.desktops;
+        let names: Vec<String> = (0..n).map(super::desktop_name).collect();
+        let shorts: Vec<String> = (1..=n).map(|i| format!("{i}")).collect();
+        let miniatures: Vec<Vec<gtv::TileWin>> = (0..n)
+            .map(|d| {
+                desk.windows
+                    .iter()
+                    .filter(|w| w.desktop == d && w.visible())
+                    .map(|w| {
+                        let f = w.frame(m);
+                        gtv::TileWin { rect: f.outer, active: d == desk.current && desk.focused == Some(w.id), bar: f.title.h }
+                    })
+                    .collect()
+            })
+            .collect();
+        let wall = self.tv_wall.as_ref().and_then(|t| gfx::View::new(&t.px, t.w, t.h, t.w));
+        let tiles: Vec<gtv::TileView> = (0..n)
+            .map(|d| gtv::TileView {
+                label: names[d].as_bytes(),
+                short: shorts[d].as_bytes(),
+                current: d == desk.current,
+                viewed: d == tv.desk,
+                focused: !tv.grid && tv.tile == d,
+                drop: tv.drop == Some(d),
+                count: desk.windows.iter().filter(|w| w.desktop == d).count(),
+                wall,
+                windows: &miniatures[d],
+            })
+            .collect();
+        let pic = l.picture_size();
+        let cards: Vec<gtv::CardView> = desk
+            .ids_on(tv.desk)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &id)| {
+                let w = desk.get(id)?;
+                let thumb = tv.thumb(id).filter(|t| (t.w, t.h) == (pic.0 as usize, pic.1 as usize));
+                Some(gtv::CardView {
+                    title: w.title.as_bytes(),
+                    icon: window_icon(w),
+                    minimised: w.minimised,
+                    pic: thumb.and_then(|t| gfx::View::new(&t.px, t.w, t.h, t.w)),
+                    selected: tv.grid && tv.card == i,
+                    close: tv.close_shown(i),
+                    close_hover: tv.over == Some(taskview::Over::Close(i)),
+                    lifted: tv.drag == Some(i),
+                })
+            })
+            .collect();
+        let content = gtv::Content {
+            screen: (m.screen.w, m.screen.h),
+            tiles: &tiles,
+            new_focused: !tv.grid && tv.tile == n,
+            new_drop: tv.drop == Some(n),
+            cards: &cards,
+        };
+        gtv::draw(c, look, text, s, &l, &content);
     }
 
     fn draw_run(&self, c: &mut Canvas, desk: &Desk, text: &UiText, run: &RunBox, ox: i32, oy: i32) {
@@ -818,11 +940,18 @@ impl Ui {
         if self.keymove.is_some() {
             return Some(Hit::Away);
         }
+        if let Some(tv) = &self.taskview {
+            if m.work().contains(x, y) {
+                return Some(self.tv_hit(desk, tv, x, y));
+            }
+        }
         if !desk.full_screen_on_top() && Self::bar(m).contains(x, y) {
             let ids = Self::bar_ids(desk);
             let l = self.bar_layout(desk, m.screen, ids.len());
             let hit = if l.start.contains(x, y) {
                 Hit::Start
+            } else if l.task_view.is_some_and(|r| r.contains(x, y)) {
+                Hit::TaskView
             } else if l.sliver.contains(x, y) {
                 Hit::ShowDesktop
             } else if l.well.contains(x, y) {
@@ -845,6 +974,10 @@ impl Ui {
     /// A mouse button `button` was let go on `hit`, where it was also pressed.
     pub fn click(&mut self, desk: &mut Desk, hit: Hit, button: MouseButton) -> Action {
         use MouseButton::*;
+        // the taskbar stays under the Task View: using it ends the view
+        if self.taskview.is_some() && !matches!(hit, Hit::TvTile(_) | Hit::TvCard(_) | Hit::TvClose(_) | Hit::TvBack | Hit::TvForward | Hit::TvAway | Hit::TaskView) {
+            self.close_taskview(desk);
+        }
         match (hit, button) {
             (Hit::Start, Left) => {
                 self.toggle_start(desk, false);
@@ -853,13 +986,42 @@ impl Ui {
             (Hit::ShowDesktop, Left) => Action::Command(Command::ShowDesktop),
             (Hit::Button(id), Left) => Action::Taskbar(id),
             (Hit::Button(id), Middle) => Action::Close(id),
+            (Hit::TaskView, Left) => Action::Command(Command::TaskView),
+            (Hit::TvCard(i), Left) => self.tv_click_card(desk, i),
+            (Hit::TvCard(i), Middle) | (Hit::TvClose(i), Left) => {
+                if let Some(id) = desk.ids_on(self.taskview.as_ref().map_or(0, |t| t.desk)).get(i).copied() {
+                    return Action::Close(id);
+                }
+                Action::None
+            }
+            (Hit::TvTile(i), Left) => {
+                let n = desk.desktops;
+                self.close_taskview(desk);
+                if i < n {
+                    desk.switch_to(i);
+                } else {
+                    desk.add_desktop(true);
+                }
+                Action::None
+            }
+            (Hit::TvAway, Left) => {
+                self.close_taskview(desk);
+                Action::None
+            }
+            (Hit::TvBack | Hit::TvForward, Left) => {
+                if let Some(tv) = &mut self.taskview {
+                    tv.first_tile = if hit == Hit::TvBack { tv.first_tile.saturating_sub(1) } else { tv.first_tile + 1 };
+                }
+                self.tv_damage(desk);
+                Action::None
+            }
             (Hit::Button(id), Right) => {
                 let at = self.pointer;
                 self.open_menu(desk, id, Some(at));
                 Action::None
             }
             (Hit::Back | Hit::Forward, Left) => {
-                let n = desk.windows.len();
+                let n = Self::bar_ids(desk).len();
                 let l = self.bar_layout(desk, desk.m.screen, n);
                 self.bar_first = if hit == Hit::Back { l.first.saturating_sub(1) } else { (l.first + 1).min(n.saturating_sub(l.shown)) };
                 desk.damage(Self::bar(&desk.m));
@@ -928,6 +1090,10 @@ impl Ui {
             self.pressed = pressed;
         }
 
+        if self.taskview.is_some() {
+            self.tv_pointer(desk, ui, event, held);
+        }
+
         // the menus follow the pointer
         match ui {
             Some(Hit::StartRow(i)) => {
@@ -976,6 +1142,7 @@ impl Ui {
 
         match event.action {
             mouse::Action::Down(MouseButton::Left) => {
+                self.press = (x, y);
                 if let Some(Held::Ui(Hit::Icon(i))) = held {
                     desk.focus(None);
                     let old = self.icons.selected;
@@ -1109,6 +1276,12 @@ impl Ui {
             let before = self.icons.cancel_drag();
             self.damage_drag(desk, before);
             return Some(Action::None);
+        }
+        if self.taskview.is_some() {
+            return Some(self.taskview_key(desk, key));
+        }
+        if self.send.is_some() {
+            return Some(self.send_key(desk, key));
         }
         if self.keymove.is_some() {
             self.keymove_key(desk, key);
@@ -1287,7 +1460,7 @@ impl Ui {
     }
 
     fn menu_pick(&mut self, desk: &mut Desk, i: usize) -> Action {
-        let Some(id) = self.menu.map(|wm| wm.id) else { return Action::None };
+        let Some((id, rect)) = self.menu.map(|wm| (wm.id, wm.rect)) else { return Action::None };
         self.close_menus(desk);
         let Some(win) = desk.get(id) else { return Action::None };
         if !matches!(Self::menu_entries(win).get(i), Some(menu::Entry::Item { disabled: false, .. })) {
@@ -1299,6 +1472,12 @@ impl Ui {
             SIZE => self.start_keymove(desk, id, true),
             MINIMISE => desk.minimise(id),
             MAXIMISE => desk.set_place(id, Placement::Maximised),
+            MOVE_TO => {
+                // the desktops to choose from, beside the menu at the row's height
+                let from = desk.get(id).map_or(0, |w| w.desktop);
+                let (x, y) = (rect.x + rect.w - desk.m.px(8), rect.y + desk.m.px(4 + 5 * menu::ROW + menu::SEPARATOR));
+                self.open_ctx(desk, CtxKind::MoveTo { n: desk.desktops, from }, CtxTarget::MoveWindow(id), x, y, true);
+            }
             CLOSE => return Action::Close(id),
             _ => {}
         }
@@ -1422,6 +1601,21 @@ impl Ui {
             CtxAct::Refresh => self.desktop_key(desk, Key::Char(b'r')),
             CtxAct::NewTerminal => report(launch::launch(Launch::Terminal(String::from(DESKTOP_DIR))).map(drop)),
             CtxAct::NewPaint => report(launch::launch(Launch::Paint(None)).map(drop)),
+            CtxAct::MoveTo(d) => {
+                if let CtxTarget::MoveWindow(id) = cm.target {
+                    desk.move_window(id, d);
+                }
+            }
+            CtxAct::MoveToNew => {
+                if let CtxTarget::MoveWindow(id) = cm.target {
+                    match desk.add_desktop(false) {
+                        Some(d) => {
+                            desk.move_window(id, d);
+                        }
+                        None => self.show_label(desk, String::from("at most 8 desktops")),
+                    }
+                }
+            }
             CtxAct::Send(key) => {
                 if let CtxTarget::Files(slot) = cm.target {
                     if crate::task::is_alive(slot) {
@@ -1517,6 +1711,7 @@ impl Ui {
         }
         self.close_menus(desk);
         self.end_keymove(desk);
+        self.close_taskview(desk);
         self.load_programs();
         let focused = if from_keys { startmenu::navigate(&startmenu::M1_ROWS, None, startmenu::Nav::Home) } else { None };
         self.start = Some(Start { focused, flyout: None, first: 0, flyout_first: 0 });
@@ -1767,6 +1962,15 @@ impl Ui {
         if self.menu.is_some_and(|wm| desk.get(wm.id).is_none()) {
             self.close_menus(desk);
         }
+        if self.label.as_ref().is_some_and(|l| crate::pit::ticks() >= l.until) {
+            self.clear_label(desk);
+        }
+        if self.send.is_some_and(|id| desk.get(id).is_none()) {
+            self.end_send(desk);
+        }
+        if self.taskview.is_some() {
+            self.sync_taskview(desk);
+        }
         if self.keymove.is_some_and(|k| desk.get(k.id).is_none_or(|w| w.place != Placement::Normal || w.minimised)) {
             self.end_keymove(desk);
         }
@@ -1821,6 +2025,8 @@ impl Ui {
         self.close_run(desk);
         self.close_menus(desk);
         self.end_keymove(desk);
+        self.close_taskview(desk);
+        self.end_send(desk);
         self.question = Some(Question { text, yes: false });
         desk.damage_all();
     }
@@ -1839,6 +2045,11 @@ impl Ui {
             self.end_keymove(desk);
         }
         let old = self.switcher_bounds(desk);
+        if switcher.is_none() {
+            self.switcher_thumbs = Vec::new();
+        } else {
+            self.close_taskview(desk);
+        }
         self.switcher = switcher;
         let new = self.switcher_bounds(desk);
         desk.damage(join(old, new));
@@ -1854,7 +2065,340 @@ impl Ui {
         if let Some(r) = self.icon_cell(desk, self.icons.selected) {
             desk.damage(r);
         }
+        if self.taskview.is_some() {
+            desk.damage(desk.m.work());
+        }
     }
+
+    // --- Desktops and the Task View (M3) ---
+
+    /// Shows `text` in the label box for 1.5 s (replacing what is there).
+    pub fn show_label(&mut self, desk: &mut Desk, text: String) {
+        self.set_label(desk, Some(Label { text, until: crate::pit::ticks() + LABEL_TICKS }));
+    }
+
+    fn clear_label(&mut self, desk: &mut Desk) {
+        self.set_label(desk, None);
+    }
+
+    fn set_label(&mut self, desk: &mut Desk, label: Option<Label>) {
+        let old = self.label.as_ref().map(|l| self.label_bounds(desk, l));
+        let new = label.as_ref().map(|l| self.label_bounds(desk, l));
+        self.label = label;
+        for r in [old, new].into_iter().flatten() {
+            desk.damage(r);
+        }
+    }
+
+    /// The label's box: its text + 48 u wide, 40 u tall, centred across the work area with its
+    /// middle at 2/3 of its height.
+    pub fn label_rect(&self, desk: &Desk, label: &Label) -> Rect {
+        let s = scale(desk);
+        let w = self.text(s, None).width(Weight::Regular, label.text.as_bytes()) + s.px(48);
+        let h = s.px(40);
+        let work = desk.m.work();
+        Rect::new(work.x + (work.w - w) / 2, work.y + work.h * 2 / 3 - h / 2, w, h)
+    }
+
+    fn label_bounds(&self, desk: &Desk, label: &Label) -> Rect {
+        with_shadow(self.label_rect(desk, label), &desk.m)
+    }
+
+    /// Goes to desktop `d` (from 0) and shows its name.
+    fn go_to(&mut self, desk: &mut Desk, d: usize) {
+        desk.switch_to(d);
+        self.show_label(desk, super::desktop_name(d));
+    }
+
+    /// Alt+1 to Alt+8, Alt+, and Alt+., Alt+N: switch desktops, or say why not.
+    pub fn desktop_command(&mut self, desk: &mut Desk, c: Command) {
+        let (n, cur) = (desk.desktops, desk.current);
+        match c {
+            Command::GoToDesktop(k) if (k as usize) <= n && k > 0 => self.go_to(desk, k as usize - 1),
+            Command::GoToDesktop(k) => self.show_label(desk, format!("no desktop {k}")),
+            Command::PrevDesktop => self.go_to(desk, (cur + n - 1) % n),
+            Command::NextDesktop => self.go_to(desk, (cur + 1) % n),
+            Command::NewDesktop => match desk.add_desktop(true) {
+                Some(d) => self.show_label(desk, super::desktop_name(d)),
+                None => self.show_label(desk, format!("at most {} desktops", super::MAX_DESKTOPS)),
+            },
+            _ => {}
+        }
+    }
+
+    /// Alt+D: the next number sends window `id` to that desktop.
+    pub fn start_send(&mut self, desk: &mut Desk, id: u32) {
+        if desk.get(id).is_none() {
+            return;
+        }
+        self.close_menus(desk);
+        self.end_keymove(desk);
+        self.send = Some(id);
+        let text = format!("Send to desktop: 1 to {}", desk.desktops);
+        self.set_label(desk, Some(Label { text, until: u64::MAX }));
+        self.set_modal();
+    }
+
+    fn end_send(&mut self, desk: &mut Desk) {
+        if self.send.take().is_some() {
+            self.clear_label(desk);
+            self.set_modal();
+        }
+    }
+
+    fn send_key(&mut self, desk: &mut Desk, key: Key) -> Action {
+        let Some(id) = self.send else { return Action::None };
+        self.end_send(desk);
+        if let Key::Char(c @ b'1'..=b'8') | Key::Alt(c @ b'1'..=b'8') = key {
+            let d = (c - b'0') as usize;
+            if d <= desk.desktops {
+                desk.move_window(id, d - 1);
+            } else {
+                self.show_label(desk, format!("no desktop {d}"));
+            }
+        }
+        Action::None
+    }
+
+    // The Task View
+
+    fn tv_params(desk: &Desk, tv: &TaskView) -> gtv::Params {
+        gtv::Params {
+            screen: (desk.m.screen.w, desk.m.screen.h),
+            desktops: desk.desktops,
+            windows: desk.ids_on(tv.desk).len(),
+            first_tile: tv.first_tile,
+            first_row: tv.first_row,
+        }
+    }
+
+    /// The open Task View's layout.
+    pub fn taskview_layout(&self, desk: &Desk) -> Option<gtv::Layout> {
+        let tv = self.taskview.as_ref()?;
+        Some(gtv::Layout::new(desk.m.work(), scale(desk), Self::tv_params(desk, tv)))
+    }
+
+    fn tv_hit(&self, desk: &Desk, tv: &TaskView, x: i32, y: i32) -> Hit {
+        let l = gtv::Layout::new(desk.m.work(), scale(desk), Self::tv_params(desk, tv));
+        if let Some(i) = l.card_at(x, y) {
+            let on_close = l.close(i).is_some_and(|r| r.contains(x, y));
+            return if on_close && tv.close_shown(i) { Hit::TvClose(i) } else { Hit::TvCard(i) };
+        }
+        if let Some(i) = l.tile_at(x, y) {
+            return Hit::TvTile(i);
+        }
+        if l.back.is_some_and(|r| r.contains(x, y)) {
+            return Hit::TvBack;
+        }
+        if l.forward.is_some_and(|r| r.contains(x, y)) {
+            return Hit::TvForward;
+        }
+        Hit::TvAway
+    }
+
+    /// Everything the Task View covers is drawn again.
+    fn tv_damage(&self, desk: &mut Desk) {
+        desk.damage(desk.m.work());
+    }
+
+    /// Alt+V, Win+Tab and the taskbar button: opens the Task View, or closes it.
+    pub fn toggle_taskview(&mut self, desk: &mut Desk) {
+        if self.taskview.is_some() {
+            self.close_taskview(desk);
+            return;
+        }
+        if self.question.is_some() || self.switcher.is_some() {
+            return;
+        }
+        self.close_menus(desk);
+        self.end_keymove(desk);
+        self.close_run(desk);
+        self.end_send(desk);
+        let ids = desk.ids_on(desk.current);
+        let focused = desk.focused.and_then(|f| ids.iter().position(|&i| i == f));
+        self.taskview = Some(TaskView::new(desk.current, !ids.is_empty(), focused));
+        self.clear_label(desk);
+        self.sync_taskview(desk);
+        self.tv_damage(desk);
+        self.set_modal();
+    }
+
+    pub fn close_taskview(&mut self, desk: &mut Desk) {
+        if self.taskview.take().is_some() {
+            self.tv_wall = None;
+            self.tv_damage(desk);
+            self.set_modal();
+        }
+    }
+
+    /// Keeps the Task View's choice inside what exists, scrolled so that it shows, and makes the
+    /// wallpaper at a tile's size when it changed.
+    fn sync_taskview(&mut self, desk: &mut Desk) {
+        let Some(mut tv) = self.taskview.take() else { return };
+        let (n, count) = (desk.desktops, desk.ids_on(tv.desk).len());
+        tv.clamp(n, count);
+        let work = desk.m.work();
+        let s = scale(desk);
+        let l = gtv::Layout::new(work, s, Self::tv_params(desk, &tv));
+        tv.first_tile = if tv.tile != tv.tile_shown { l.first_tile_showing(tv.tile) } else { l.first_tile };
+        tv.first_row = if tv.card != tv.card_shown { l.first_row_showing(tv.card) } else { l.first_row };
+        tv.tile_shown = tv.tile;
+        tv.card_shown = tv.card;
+        let l = gtv::Layout::new(work, s, Self::tv_params(desk, &tv));
+        let (tw, th) = l.tile_size();
+        let size = (tw as usize, th as usize);
+        if self.tv_wall.as_ref().map(|t| (t.w, t.h)) != Some(size) {
+            self.tv_wall = self.wall.as_ref().and_then(|p| tile_wallpaper(p, size, self.look.black));
+        }
+        self.taskview = Some(tv);
+        self.tv_damage(desk);
+    }
+
+    fn tv_click_card(&mut self, desk: &mut Desk, i: usize) -> Action {
+        let Some(tv) = &self.taskview else { return Action::None };
+        if tv.drag.is_some() {
+            return Action::None;
+        }
+        let id = desk.ids_on(tv.desk).get(i).copied();
+        self.close_taskview(desk);
+        if let Some(id) = id {
+            desk.focus(Some(id));
+        }
+        Action::None
+    }
+
+    fn taskview_key(&mut self, desk: &mut Desk, key: Key) -> Action {
+        let Some(l) = self.taskview_layout(desk) else { return Action::None };
+        let n = desk.desktops;
+        let Some(tv) = self.taskview.as_mut() else { return Action::None };
+        let ids = desk.ids_on(tv.desk);
+        let was_sending = tv.sending;
+        let act = tv.key(key, n, &ids, l.cols, l.cols * l.shown_rows);
+        let sending = tv.sending;
+        let viewed = tv.desk;
+        let mut action = Action::None;
+        match act {
+            taskview::Act::None => {}
+            taskview::Act::Close => self.close_taskview(desk),
+            taskview::Act::Go(d) => {
+                self.close_taskview(desk);
+                desk.switch_to(d);
+            }
+            taskview::Act::New => {
+                self.close_taskview(desk);
+                self.desktop_command(desk, Command::NewDesktop);
+            }
+            taskview::Act::Focus(id) => {
+                self.close_taskview(desk);
+                desk.focus(Some(id));
+            }
+            taskview::Act::CloseWindow(id) => action = Action::Close(id),
+            taskview::Act::Remove(d) => {
+                desk.remove_desktop(d);
+                if let Some(tv) = &mut self.taskview {
+                    tv.desk = if viewed == d {
+                        d.saturating_sub(1)
+                    } else if viewed > d {
+                        viewed - 1
+                    } else {
+                        viewed
+                    };
+                    tv.tile = tv.desk;
+                    tv.card = 0;
+                    tv.first_row = 0;
+                }
+            }
+            taskview::Act::Move(id, d) => {
+                desk.move_window(id, d);
+            }
+            taskview::Act::NoDesktop(k) => self.show_label(desk, format!("no desktop {k}")),
+        }
+        if self.taskview.is_some() {
+            // `D` waits for a number: say so
+            if sending && !was_sending {
+                let text = format!("Send to desktop: 1 to {}", desk.desktops);
+                self.set_label(desk, Some(Label { text, until: u64::MAX }));
+            } else if !sending && was_sending && matches!(self.label, Some(Label { until: u64::MAX, .. })) {
+                self.clear_label(desk);
+            }
+            self.sync_taskview(desk);
+        } else if self.label.as_ref().is_some_and(|l| l.until == u64::MAX) {
+            self.clear_label(desk);
+        }
+        action
+    }
+
+    /// The pointer in the Task View: the close button, the wheel, dragging a card onto a tile.
+    fn tv_pointer(&mut self, desk: &mut Desk, ui: Option<Hit>, event: mouse::Event, held: Option<Held>) {
+        let (x, y) = (event.x as i32, event.y as i32);
+        let threshold = desk.m.px(4);
+        let press = self.press;
+        let Some(tv) = self.taskview.as_mut() else { return };
+        let before = (tv.over, tv.drag, tv.drop, tv.first_row);
+        tv.over = match ui {
+            Some(Hit::TvCard(i)) => Some(taskview::Over::Card(i)),
+            Some(Hit::TvClose(i)) => Some(taskview::Over::Close(i)),
+            _ => None,
+        };
+        if let mouse::Action::Wheel(d) = event.action {
+            tv.first_row = if d > 0 { tv.first_row + 1 } else { tv.first_row.saturating_sub(1) };
+        }
+        if event.buttons & 1 != 0 {
+            if let (Some(Held::Ui(Hit::TvCard(i))), mouse::Action::Move) = (held, event.action) {
+                if tv.drag.is_none() && ((x - press.0).abs() >= threshold || (y - press.1).abs() >= threshold) {
+                    tv.drag = Some(i);
+                }
+            }
+            tv.drop = tv.drag.and(match ui {
+                Some(Hit::TvTile(t)) => Some(t),
+                _ => None,
+            });
+        } else if let Some(i) = tv.drag.take() {
+            // let go: the window goes to the desktop under the pointer
+            let id = desk.ids_on(tv.desk).get(i).copied();
+            tv.drop = None;
+            if let (Some(id), Some(Hit::TvTile(t))) = (id, ui) {
+                if t < desk.desktops {
+                    desk.move_window(id, t);
+                } else if let Some(d) = desk.add_desktop(false) {
+                    desk.move_window(id, d);
+                }
+            }
+            self.sync_taskview(desk);
+            return;
+        }
+        if before != (tv.over, tv.drag, tv.drop, tv.first_row) {
+            self.sync_taskview(desk);
+        }
+    }
+
+    // --- Thumbnails (made by the manager, which has the cells) ---
+
+    /// What a thumbnail shows around a window that does not fill the picture.
+    pub fn thumb_background(&self) -> u32 {
+        self.look.content.bg
+    }
+
+    /// Alt+Tab's thumbnails (the cards are drawn again).
+    pub fn set_switcher_thumbs(&mut self, desk: &mut Desk, thumbs: Vec<(u32, Thumb)>) {
+        self.switcher_thumbs = thumbs;
+        let r = self.switcher_bounds(desk);
+        desk.damage(r);
+    }
+
+    /// The cards on show in the Task View: window id and the picture size wanted.
+    pub fn taskview_wanted(&self, desk: &Desk) -> Vec<(u32, (usize, usize))> {
+        let (Some(tv), Some(l)) = (self.taskview.as_ref(), self.taskview_layout(desk)) else { return Vec::new() };
+        let (pw, ph) = l.picture_size();
+        desk.ids_on(tv.desk).into_iter().enumerate().filter(|&(i, _)| l.card(i).is_some()).map(|(_, id)| (id, (pw.max(1) as usize, ph.max(1) as usize))).collect()
+    }
+}
+
+/// The wallpaper scaled to a tile (`size` pixels), or `None` if it cannot be made.
+fn tile_wallpaper(p: &Prepared, size: (usize, usize), black: u32) -> Option<Thumb> {
+    let view = gfx::View::new(&p.pixels, p.width, p.height, p.width)?;
+    let mut px = crate::heap::try_vec(size.0.checked_mul(size.1)?, 0u32)?;
+    gfx::ui::wallpaper::render(wallpaper::Mode::Fit, &view, size.0, size.1, black, &mut px).then_some(Thumb { w: size.0, h: size.1, px })
 }
 
 /// The clock's lines: the time (24h or 12h, with seconds if asked), then the date (dd/mm/yyyy)

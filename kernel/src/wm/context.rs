@@ -2,7 +2,7 @@
 //! can be tested without a screen. `ui.rs` draws them with `gfx::ui::menu` (the window menu's
 //! widget), follows the pointer and keys in them, and carries out the entry picked.
 //!
-//! Three menus: a desktop icon (Open, Edit, Set as wallpaper for a picture), the wallpaper (Arrange
+//! Four menus: "Move to desktop" (M3), a desktop icon (Open, Edit, Set as wallpaper for a picture), the wallpaper (Arrange
 //! icons, Refresh, New Terminal, Paint) and an entry of a Files window (Open, Edit as text, Edit
 //! as hex, Set as wallpaper for a picture, Rename, Delete). A taskbar button's right click opens
 //! the window menu (Restore, Move, Size, Minimise, Maximise, Close), which has what a taskbar menu
@@ -22,6 +22,9 @@ pub enum Kind {
     Wallpaper,
     /// An entry of a Files window. `dir`: a folder (it cannot be edited); `bmp`: a picture.
     Files { dir: bool, bmp: bool },
+    /// "Move to desktop": `Desktop 1` to `Desktop n` (the one the window is on, `from`, is off),
+    /// then `New desktop` while there are fewer than eight.
+    MoveTo { n: usize, from: usize },
 }
 
 /// What an entry does.
@@ -36,6 +39,9 @@ pub enum Act {
     NewPaint,
     /// A Files window's entry: the key it has for it.
     Send(Key),
+    /// Move the window to desktop `i` (from 0), or to a new one.
+    MoveTo(usize),
+    MoveToNew,
 }
 
 /// One row of a menu.
@@ -66,6 +72,15 @@ pub fn rows(kind: Kind) -> Vec<Row> {
             item("New Terminal", b't', "T", false, Act::NewTerminal),
             item("Paint", b'p', "P", false, Act::NewPaint),
         ],
+        Kind::MoveTo { n, from } => {
+            const NAMES: [&str; super::MAX_DESKTOPS] = ["Desktop 1", "Desktop 2", "Desktop 3", "Desktop 4", "Desktop 5", "Desktop 6", "Desktop 7", "Desktop 8"];
+            let mut rows: Vec<Row> = (0..n.min(NAMES.len())).map(|i| item(NAMES[i], b'1' + i as u8, "", i == from, Act::MoveTo(i))).collect();
+            if n < super::MAX_DESKTOPS {
+                rows.push(Row::Separator);
+                rows.push(item("New desktop", b'n', "", false, Act::MoveToNew));
+            }
+            rows
+        }
         Kind::Files { dir, bmp } => {
             let mut rows = vec![
                 item("Open", b'o', "Enter", false, Act::Send(Key::Enter)),
