@@ -129,6 +129,24 @@ pub fn finish_line(f: &Finished) -> String {
     }
 }
 
+/// The second line of a toast about a job that ended: `finished (exit code 0)`, `exited with
+/// code 3`, `crashed: <exception>`.
+pub fn toast_text(f: &Finished) -> String {
+    match f.exit {
+        Exit::Done => String::from("finished (exit code 0)"),
+        Exit::Code(code) => format!("exited with code {code}"),
+        Exit::Crashed(vector) => format!("crashed: {}", crate::interrupts::exception_name(vector as u64)),
+        Exit::Stopped => String::from("was stopped"),
+        Exit::Killed => String::from("was ended at once"),
+        Exit::Failed => String::from("failed"),
+    }
+}
+
+/// Whether a toast about this ending is an error one (the bar is red).
+pub fn toast_is_error(f: &Finished) -> bool {
+    !matches!(f.exit, Exit::Done | Exit::Stopped)
+}
+
 /// The STATE column of `jobs` for a job that has ended.
 pub fn ended_state(exit: Exit) -> String {
     match exit {
@@ -139,6 +157,17 @@ pub fn ended_state(exit: Exit) -> String {
         Exit::Killed => String::from("killed"),
         Exit::Failed => String::from("failed"),
     }
+}
+
+/// The jobs `jobs` and the Task Manager list: the ones that exist, and the ones that ended and
+/// were not reported yet, each job once. A job that ends takes a moment to be reaped (it is
+/// `Dead` in `task::list` until then, and `finished_jobs` reaps it), so the ended ones are asked
+/// for last and drop out of the first list.
+pub fn listing() -> (Vec<task::Info>, Vec<Finished>) {
+    let mut running: Vec<task::Info> = task::list().into_iter().filter(|t| t.kind == task::Kind::Job).collect();
+    let ended = task::finished_jobs();
+    running.retain(|t| !ended.iter().any(|f| f.id == t.id));
+    (running, ended)
 }
 
 /// Prints how the jobs that the running task started have ended, one line each, and forgets

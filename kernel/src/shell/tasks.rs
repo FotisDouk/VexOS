@@ -165,8 +165,7 @@ pub(super) fn cmd_jobs(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResul
         writeln!(out, "forgot {n} job{} that had ended", if n == 1 { "" } else { "s" })?;
         return Ok(());
     }
-    let running: Vec<task::Info> = task::list().into_iter().filter(|t| t.kind == task::Kind::Job).collect();
-    let ended = task::finished_jobs();
+    let (running, ended) = job::listing();
     if running.is_empty() && ended.is_empty() {
         writeln!(out, "no background jobs (a trailing & starts one, e.g. 'clock &')")?;
         return Ok(());
