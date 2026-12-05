@@ -74,7 +74,10 @@ drawn (those that face the camera and are not cut away), the shading
 they apply, "half resolution", "light fixed", and, in place of the frame
 rate, "paused". The numbers change about twice a second ("- fps" until the
 first one). On the right the keys are listed as far as they fit: all of
-them from about 90 columns, shorter lists below that, none under about 65.
+them from about 90 columns. Below that the less used keys go first (R,
+then S and W, then + and -, then Q), and "arrows orbit" is the last to go;
+with a long left side (smooth, "half resolution") it is still shown at
+80 columns.
 
 Speed and half resolution
 -------------------------

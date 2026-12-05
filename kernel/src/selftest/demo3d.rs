@@ -233,7 +233,10 @@ fn status_row() {
     let wide = d.status(120);
     assert!(wide.ends_with("arrows orbit  +/- zoom  S shade  W wire  R half  Q close") && wide.len() == 120, "{wide}");
     assert_eq!(d.status(40), "52 fps  4 tris  flat  640x480", "no keys when narrow");
-    assert!(d.status(66).ends_with("+/- zoom  S shade  W wire  Q close"));
+    // shorter lists lose the rarely used keys first, and the arrows last
+    assert!(d.status(70).ends_with("arrows orbit  +/- zoom  Q close"), "{}", d.status(70));
+    assert!(d.status(56).ends_with("arrows orbit  Q close"), "{}", d.status(56));
+    assert!(d.status(45).ends_with("arrows orbit"), "{}", d.status(45));
     // switches show
     d.half = true;
     assert_eq!(d.render_size(), (320, 240));
@@ -242,6 +245,14 @@ fn status_row() {
     d.light_follows = false;
     d.wire = true;
     assert!(d.status(60).starts_with("52 fps  4 tris  wireframe  640x480  light fixed"));
+    // a longer left side still keeps the arrows (80 columns)
+    for set in [|d: &mut Demo| d.smooth = true, |d: &mut Demo| d.half = true, |d: &mut Demo| d.light_follows = false] {
+        let mut e = Demo::new(Scene::Cube);
+        e.set_view((640, 480));
+        e.fps = 52;
+        set(&mut e);
+        assert!(e.status(80).contains("arrows orbit"), "{}", e.status(80));
+    }
     d.light_follows = true;
     d.wire = false;
     d.smooth = true;

@@ -1902,12 +1902,17 @@ pub fn task_view() {
 
     // the label: 40 u tall, text + 48 u wide, centred at 2/3 of the work area
     desk.switch_to(0);
-    ui.desktop_command(&mut desk, Command::NextDesktop);
-    let label = ui.label.clone().expect("the label");
+    // (the label's time is read from the clock inside the command, and the timer runs on while the
+    // test measures: the time is checked against the ticks before and after the command)
+    let (t0, label, t1) = {
+        let t0 = crate::pit::ticks();
+        ui.desktop_command(&mut desk, Command::NextDesktop);
+        (t0, ui.label.clone().expect("the label"), crate::pit::ticks())
+    };
     let r = ui.label_rect(&desk, &label);
     assert_eq!((r.h, r.x + r.w / 2, r.y + r.h / 2), (40, 512, 728 * 2 / 3));
-    // ... and goes after about 1.5 s
-    assert_eq!(label.until - crate::pit::ticks(), 150);
+    // ... and goes after 1.5 s (150 ticks from when it was made)
+    assert!((t0 + 150..=t1 + 150).contains(&label.until), "the label's end {} not in {}..={}", label.until, t0 + 150, t1 + 150);
     // Alt+V is the Task View's own key
     assert_eq!(super::command(Key::Alt(b'v')), Some(Command::TaskView));
 }

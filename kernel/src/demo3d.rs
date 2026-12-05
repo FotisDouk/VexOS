@@ -563,11 +563,14 @@ impl Demo {
         if !self.light_follows {
             left.push_str("  light fixed");
         }
-        // the keys, as many as fit (the whole list, then shorter ones)
-        const HINTS: [&str; 3] = [
+        // the keys, as many as fit (the whole list, then shorter ones): the orbit keys are the
+        // ones a user needs first, so they go last, and the rarely used ones (R, S, W) first
+        const HINTS: [&str; 5] = [
             "arrows orbit  +/- zoom  S shade  W wire  R half  Q close",
             "arrows orbit  +/- zoom  S shade  W wire  Q close",
-            "+/- zoom  S shade  W wire  Q close",
+            "arrows orbit  +/- zoom  Q close",
+            "arrows orbit  Q close",
+            "arrows orbit",
         ];
         let mut out = left;
         if let Some(hints) = HINTS.iter().find(|h| out.len() + 2 + h.len() <= cols) {
