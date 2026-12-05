@@ -457,6 +457,12 @@ const COMMANDS: &[Command] = &[
         .opts(&[opt!('e', "edit", "open the file in the editor, even a program")])
         .leading(),
     cmd(D, "tasks", &["ps"], "", "list running tasks", cmd_tasks),
+    cmd(D, "jobs", &[], "", "list the background jobs (started with a trailing &)", cmd_jobs).opts(&[
+        opt!('o', "output" = "ID", "print what job ID printed (its last 16 KiB)"),
+        opt!('c', "clear", "forget the jobs that have ended, and their output"),
+        PAGE,
+    ]),
+    cmd(D, "fg", &[], "<id>", "show a background job: in a window on the desktop", cmd_fg),
     cmd(D, "kill", &[], "<id...>", "close tasks (ids from 'tasks')", cmd_kill)
         .opts(&[opt!('f', "force", "end them at once, without letting them finish")]),
     cmd(D, "exit", &[], "", "close this terminal (desktop)", cmd_exit),
@@ -571,13 +577,20 @@ impl Shell {
         kfs::resolve(&self.cwd, arg)
     }
 
-    /// Runs one command line. An empty line or a `#` comment does nothing.
+    /// Runs one command line. An empty line or a `#` comment does nothing. A line ending in `&`
+    /// starts a background job (`start_job`).
     pub fn execute(&mut self, line: &str, out: &mut dyn Write) -> CmdResult {
-        let args = tokenize(line)?;
+        let (args, background) = split_background(line)?;
         let Some((name, rest)) = args.split_first() else {
             return Ok(());
         };
         if name.starts_with('#') {
+            return Ok(());
+        }
+        if background {
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (id, name) = self.start_job(&words)?;
+            writeln!(out, "[task {id}] {name} started in the background")?;
             return Ok(());
         }
         let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -645,6 +658,11 @@ impl Shell {
         let mut result = Ok(());
         for (number, line) in text.lines().enumerate() {
             if self.exiting {
+                break;
+            }
+            // `kill`, or its window closed: the rest of the script does not run.
+            if crate::task::close_requested(crate::task::current()) {
+                result = Err(CmdError::Message(alloc::format!("{path}: stopped before line {}", number + 1)));
                 break;
             }
             if let Err(e) = self.execute(line.trim(), out) {
@@ -779,10 +797,16 @@ fn describe(c: &Command, out: &mut dyn Write) -> CmdResult {
 
 /// Splits a line on whitespace. Double quotes group words, including spaces, into one argument.
 pub fn tokenize(line: &str) -> Result<Vec<String>, CmdError> {
+    Ok(tokenize_marked(line)?.into_iter().map(|(word, _)| word).collect())
+}
+
+/// `tokenize`, saying for each argument whether any of it was in quotes.
+fn tokenize_marked(line: &str) -> Result<Vec<(String, bool)>, CmdError> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut in_word = false;
     let mut in_quotes = false;
+    let mut quoted = false;
     for c in line.chars() {
         if in_quotes {
             if c == '"' {
@@ -793,10 +817,12 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, CmdError> {
         } else if c == '"' {
             in_quotes = true;
             in_word = true;
+            quoted = true;
         } else if c.is_whitespace() {
             if in_word {
-                args.push(core::mem::take(&mut current));
+                args.push((core::mem::take(&mut current), quoted));
                 in_word = false;
+                quoted = false;
             }
         } else {
             current.push(c);
@@ -807,9 +833,24 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, CmdError> {
         return Err("unterminated quote".into());
     }
     if in_word {
-        args.push(current);
+        args.push((current, quoted));
     }
     Ok(args)
+}
+
+/// Splits a line into arguments (`tokenize`) and says whether it asks for a background job: its
+/// last argument is `&`, not in quotes (that `&` is left out). A line that is only `&` is an
+/// error; `"&"`, `a&` and a `&` before other arguments are ordinary arguments.
+pub fn split_background(line: &str) -> Result<(Vec<String>, bool), CmdError> {
+    let mut words = tokenize_marked(line)?;
+    let background = words.last().is_some_and(|(word, quoted)| !quoted && word == "&");
+    if background {
+        words.pop();
+        if words.is_empty() {
+            return Err("& runs the program or script before it in the background, and there is none".into());
+        }
+    }
+    Ok((words.into_iter().map(|(word, _)| word).collect(), background))
 }
 
 /// Parses `0x`-prefixed hexadecimal or decimal.
@@ -851,6 +892,7 @@ pub fn run() -> ! {
     }
     println!("Type 'help' for a list of commands, or 'desktop' for the desktop.");
     loop {
+        crate::job::report_finished();
         shell.prompt();
         let Some(line) = shell.read_line() else { continue };
         shell.remember(&line);
@@ -866,6 +908,7 @@ pub fn terminal(cwd: &str) {
     let mut shell = Shell::with_cwd(cwd);
     println!("Terminal {}. 'exit' closes it; Alt+Tab switches tasks.", crate::task::id_of(me));
     while !shell.exiting {
+        crate::job::report_finished();
         shell.prompt();
         let Some(line) = shell.read_line() else { break };
         shell.remember(&line);

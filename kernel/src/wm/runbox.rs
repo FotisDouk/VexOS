@@ -1,7 +1,7 @@
-//! The Run box (Alt+R, Win+R): one text line. Enter runs it as `start` runs a name, Up and Down
-//! browse the last 16 lines, Esc closes, and a message below shows what went wrong
-//! (`no such program: x`). This is the pure part: the line, its history and its keys. `ui.rs`
-//! draws it and `resolve` here finds what the line names.
+//! The Run box (Alt+R, Win+R): one text line. Enter runs it as `start` runs a name (a trailing
+//! `&` starts it as a background job instead), Up and Down browse the last 16 lines, Esc closes,
+//! and a message below shows what went wrong (`no such program: x`). This is the pure part: the
+//! line, its history and its keys. `ui.rs` draws it and `resolve` here finds what the line names.
 
 use crate::input::Key;
 use alloc::string::String;
@@ -139,20 +139,33 @@ impl RunBox {
     }
 }
 
+/// What a Run line asks for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Line {
+    /// Open this file (an absolute path) with these arguments, as `start` does.
+    Open(String, Vec<String>),
+    /// Start these words (a program or script and its arguments) as a background job: the line
+    /// ended in `&` (`Shell::start_job` finds the program).
+    Job(Vec<String>),
+}
+
 /// Finds what a Run line names, as `start` does: a path, or a program, script or file by name in
-/// `/desktop` and then `/programs`; returns the absolute path and the arguments after it.
-pub fn resolve(line: &str) -> Result<(String, Vec<String>), String> {
-    let mut tokens = crate::shell::tokenize(line).map_err(|_| String::from("the quotes do not match"))?;
-    // A trailing `&` asks for a background job; jobs come with a later milestone, so the line
-    // runs in a window of its own as it would without it.
-    if tokens.len() > 1 && tokens.last().is_some_and(|t| t == "&") {
-        tokens.pop();
-    }
+/// `/desktop` and then `/programs`, with the arguments after it; or, with a trailing `&`, a
+/// background job.
+pub fn resolve(line: &str) -> Result<Line, String> {
+    let (tokens, background) = crate::shell::split_background(line).map_err(|e| match e {
+        crate::shell::CmdError::Message(m) if m.contains("quote") => String::from("the quotes do not match"),
+        crate::shell::CmdError::Message(m) => m,
+        crate::shell::CmdError::Usage => String::from("nothing to run"),
+    })?;
     let Some((name, args)) = tokens.split_first() else { return Err(String::from("nothing to run")) };
+    if background {
+        return Ok(Line::Job(tokens));
+    }
     let shell = crate::shell::Shell::with_cwd(crate::desktop::home::DESKTOP_DIR);
     let mut path = shell.path(name);
     if crate::fs::with(|fs| fs.stat(&path)).is_err() {
         path = shell.find_runnable(name).ok_or_else(|| alloc::format!("no such program: {name}"))?;
     }
-    Ok((path, args.to_vec()))
+    Ok(Line::Open(path, args.to_vec()))
 }

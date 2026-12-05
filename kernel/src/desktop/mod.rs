@@ -10,7 +10,8 @@
 //! Alt+Tab works even while the task in front is busy.
 //!
 //! Every terminal, editor and program opened from the desktop is a task of its own (see
-//! `task.rs`). Ctrl-Q on the home screen leaves the desktop, closing them all. The colors come
+//! `task.rs`). Ctrl-Q on the home screen leaves the desktop, closing them all (but not the
+//! background jobs, which have no place on it: `job.rs`). The colors come
 //! from the theme (`theme.rs`), and everything is drawn again when the display mode or the
 //! theme changes.
 
@@ -625,14 +626,19 @@ impl Manager {
         }
     }
 
-    /// The tasks other than the manager.
+    /// The tasks other than the manager, but for background jobs (which have no place here:
+    /// `fg` shows their output in the terminal it is typed in, and leaving closes none).
     fn others(&self) -> Vec<task::Info> {
-        task::list().into_iter().filter(|t| t.slot != self.me).collect()
+        task::list().into_iter().filter(|t| t.slot != self.me && t.kind == task::Kind::Window).collect()
     }
 
     /// Notices tasks that started or ended.
     fn follow_tasks(&mut self) {
-        let alive: Vec<usize> = task::list().iter().filter(|t| t.state != task::State::Dead).map(|t| t.slot).collect();
+        let alive: Vec<usize> = task::list()
+            .iter()
+            .filter(|t| t.state != task::State::Dead && t.kind == task::Kind::Window)
+            .map(|t| t.slot)
+            .collect();
         let foreground = task::foreground();
         let mut changed = false;
         {

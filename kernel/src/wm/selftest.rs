@@ -1063,10 +1063,74 @@ mod live {
         let said = (0..25).any(|r| console::row_text(task::BOOT, r).is_some_and(|t: String| t.contains("starting the text desktop")));
         assert!(said, "the reason was shown");
     }
+
+    /// A background job on the real desktop: started before it (as `startup.v` would), it gets no
+    /// window; `fg` gives it one that has the keyboard; closing that window detaches it, and so
+    /// does leaving the desktop, which closes no job; `kill` then ends it.
+    pub fn jobs() {
+        use crate::input::{self, Key};
+        use crate::shell::Shell;
+        task::reap();
+        let boot = task::id_of(task::BOOT);
+        drop(task::take_finished(boot));
+        let (slot, id) = task::spawn_job("selftest echo", None, || {
+            crate::println!("echo ready");
+            loop {
+                match input::read_key() {
+                    Key::Close => return,
+                    Key::Char(c) => crate::print!("{}", c as char),
+                    _ => {}
+                }
+            }
+        })
+        .expect("a job");
+        let fg = |out: &mut String| assert!(Shell::new().execute(&alloc::format!("fg {id}"), out).is_ok(), "fg");
+        let mut wm = Manager::start().expect("the windowed desktop starts");
+        settle(&mut wm);
+        assert!(wm.desk.windows.is_empty(), "a job has no window");
+        assert!(task::needs_input(slot), "it waits for a key it cannot get");
+
+        // `fg`: a window on the job, with the keyboard; typing reaches the job.
+        let mut out = String::new();
+        fg(&mut out);
+        assert_eq!(out, alloc::format!("task {id} (selftest echo) is in a window now; closing the window leaves it running\n"));
+        until(&mut wm, "the job's window", |wm| wm.desk.by_task(id).is_some() && task::foreground() == slot);
+        type_text("abc");
+        until(&mut wm, "the job's echo", |_| row_with(slot, "abc"));
+        assert!(row_with(slot, "echo ready"), "what it printed before is in the window");
+        // Closing the window (Alt+Q) detaches the job: it runs on, without a window.
+        alt(b'q');
+        until(&mut wm, "the window closed", |wm| wm.desk.windows.is_empty());
+        settle(&mut wm);
+        assert!(task::is_alive(slot) && !task::is_attached(slot), "closing the window leaves the job running");
+        assert!(wm.desk.windows.is_empty(), "and the window does not come back");
+
+        // Leaving with only the job's window open asks nothing and closes no job.
+        fg(&mut String::new());
+        until(&mut wm, "the job's window again", |wm| wm.desk.by_task(id).is_some());
+        alt(b'h');
+        until(&mut wm, "the desktop focused", |wm| wm.desk.focused.is_none());
+        ctrl(b'q');
+        until(&mut wm, "leaving", |wm| wm.quit);
+        assert!(wm.ui.question.is_none(), "no question: the job's window is not closed");
+        wm.leave();
+        assert!(!crate::desktop::is_active());
+        assert!(task::is_alive(slot) && !task::is_attached(slot), "the job survives the desktop");
+        assert!(task::list().iter().all(|t| t.slot == task::BOOT || t.slot == slot), "every window's task ended");
+
+        // `kill` ends it; its terminal is told.
+        task::close(slot);
+        task::join(slot);
+        let ended: alloc::vec::Vec<String> = task::take_finished_jobs(boot).iter().map(crate::job::finish_line).collect();
+        assert_eq!(ended, [alloc::format!("[task {id}] selftest echo was stopped")]);
+        crate::console::forget_outputs();
+    }
 }
 
 #[cfg(feature = "qemu-test")]
 pub use live::desktop as live_desktop;
+#[cfg(feature = "qemu-test")]
+pub use live::jobs as live_jobs;
 
 /// A pixel window's layer: cells drawn into it, pixels over them in the order they happen,
 /// clipping, and what the compositor is told changed.
@@ -1374,15 +1438,18 @@ pub fn run_box() {
     b.key(Key::Char(b'\t'));
     assert_eq!(b.key(Key::Enter), Act::Run(String::from("xy")), "Enter on OK runs it");
     // what a line names, as `start` finds it
-    let (path, args) = runbox::resolve("clock").expect("a program of /programs");
-    assert_eq!((path.as_str(), args.len()), ("/programs/clock.vex", 0));
-    assert_eq!(runbox::resolve("colors.v").unwrap().0, "/programs/colors.v");
-    let (path, args) = runbox::resolve("/programs/hello.vex a \"b c\"").unwrap();
-    assert_eq!((path.as_str(), args.as_slice()), ("/programs/hello.vex", &[String::from("a"), String::from("b c")][..]));
-    assert_eq!(runbox::resolve("welcome.txt").unwrap().0, "/desktop/welcome.txt", "a file of the desktop folder");
-    assert_eq!(runbox::resolve("clock &").unwrap(), (String::from("/programs/clock.vex"), Vec::new()), "a trailing & is dropped until jobs exist");
+    use runbox::Line;
+    let open = |path: &str, args: &[&str]| Line::Open(String::from(path), args.iter().map(|&a| String::from(a)).collect());
+    assert_eq!(runbox::resolve("clock"), Ok(open("/programs/clock.vex", &[])), "a program of /programs");
+    assert_eq!(runbox::resolve("colors.v"), Ok(open("/programs/colors.v", &[])));
+    assert_eq!(runbox::resolve("/programs/hello.vex a \"b c\""), Ok(open("/programs/hello.vex", &["a", "b c"])));
+    assert_eq!(runbox::resolve("welcome.txt"), Ok(open("/desktop/welcome.txt", &[])), "a file of the desktop folder");
+    // a trailing `&` asks for a background job (`Shell::start_job` finds the program)
+    assert_eq!(runbox::resolve("clock &"), Ok(Line::Job(alloc::vec![String::from("clock")])));
+    assert_eq!(runbox::resolve("hello a \"&\""), Ok(open("/programs/hello.vex", &["a", "&"])), "a quoted & is an argument");
+    assert!(runbox::resolve("&").is_err(), "a lone & runs nothing");
     assert_eq!(runbox::resolve("nosuchthing"), Err(String::from("no such program: nosuchthing")));
-    assert!(runbox::resolve("\"open").is_err(), "quotes that do not close");
+    assert_eq!(runbox::resolve("\"open"), Err(String::from("the quotes do not match")));
 }
 
 /// The context menu and the Run box compose over windows and leave nothing behind when they

@@ -21,6 +21,7 @@ mod heap;
 mod hexedit;
 mod input;
 mod interrupts;
+mod job;
 mod keyboard;
 mod mouse;
 mod paging;

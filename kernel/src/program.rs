@@ -357,6 +357,19 @@ fn read_line(out: &mut dyn Write, buf: &mut [u8]) -> Option<usize> {
     }
 }
 
+/// Why a program cannot start now: this machine has too little RAM for any, or every program slot
+/// is taken.
+pub fn no_slot_error() -> CmdError {
+    CmdError::Message(match paging::usable_slots() {
+        0 => alloc::format!(
+            "this machine has too little RAM to run programs: they need at least {MIN_RAM_MIB} MiB (they run at {:#x}-{:#x})",
+            PROGRAM_BASE,
+            PROGRAM_BASE + PROGRAM_SIZE
+        ),
+        n => alloc::format!("no free program memory: {n} programs are already running"),
+    })
+}
+
 /// Loads `image` at PROGRAM_BASE in a free program slot and runs it. Program output goes to
 /// `out`.
 pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str, out: &mut dyn Write) -> CmdResult {
@@ -367,15 +380,9 @@ pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str
     if image.len() as u64 + zero_fill as u64 > PROGRAM_SIZE - MIN_STACK {
         return Err("program too large (15 MiB at most)".into());
     }
-    let Some(slot) = paging::alloc(me) else {
-        return Err(CmdError::Message(match paging::usable_slots() {
-            0 => alloc::format!(
-                "this machine has too little RAM to run programs: they need at least {MIN_RAM_MIB} MiB (they run at {:#x}-{:#x})",
-                PROGRAM_BASE,
-                PROGRAM_BASE + PROGRAM_SIZE
-            ),
-            n => alloc::format!("no free program memory: {n} programs are already running"),
-        }));
+    // A background job was given its slot when it started (`paging::reserve`).
+    let Some(slot) = paging::slot_of_task(me).or_else(|| paging::alloc(me)) else {
+        return Err(no_slot_error());
     };
     task::set_cr3(paging::cr3_of(slot));
     unsafe {
@@ -391,7 +398,11 @@ pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str
         });
     }
     ENDING[me].store(Ending::Returned as u8, Ordering::Relaxed);
-    task::take_break(me);
+    // A Ctrl-C from before is dropped, but not a close request (`kill`, a closed window): then the
+    // program stops at once, as it would have had it been running.
+    if !task::close_requested(me) {
+        task::take_break(me);
+    }
     RUNNING[me].store(true, Ordering::Relaxed);
     let rax = unsafe {
         program_enter(PROGRAM_BASE + entry as u64, PROGRAM_BASE + PROGRAM_SIZE, KERNEL_RSP[me].as_ptr())

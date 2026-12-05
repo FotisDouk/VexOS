@@ -278,7 +278,8 @@ impl Manager {
         match r {
             Request::Show(slot, _) if slot == self.me => self.desk.focus(None),
             Request::Show(slot, grid) => {
-                if !task::is_alive(slot) {
+                // (a job detached again since it asked would lose the window at once)
+                if !task::is_alive(slot) || (task::is_job(slot) && !task::is_attached(slot)) {
                     return;
                 }
                 let task = task::id_of(slot);
@@ -425,7 +426,8 @@ impl Manager {
     // --- Leaving ---
 
     fn ask_leave(&mut self) {
-        let n = self.desk.windows.len();
+        // A background job's window is not closed, only taken away.
+        let n = self.desk.windows.iter().filter(|w| !task::is_job(w.slot)).count();
         if n == 0 {
             self.quit = true;
             return;
@@ -479,8 +481,14 @@ impl Manager {
         }
     }
 
+    /// Closes every window's task. Background jobs run on: they lose a window `fg` gave them.
     fn close_all(&mut self) {
-        let others = |me: usize| -> Vec<usize> { task::list().iter().filter(|t| t.slot != me).map(|t| t.slot).collect() };
+        let others = |me: usize| -> Vec<usize> {
+            task::list().iter().filter(|t| t.slot != me && t.kind == task::Kind::Window).map(|t| t.slot).collect()
+        };
+        for t in task::list().iter().filter(|t| t.kind == task::Kind::Job) {
+            task::detach(t.slot);
+        }
         for slot in others(self.me) {
             task::close(slot);
         }
@@ -705,12 +713,15 @@ impl Manager {
         self.desk.damage_all();
     }
 
-    /// Opens windows for new tasks, removes the windows of tasks that ended, keeps titles.
+    /// Opens windows for new tasks (and jobs that `fg` attached), removes the windows of tasks
+    /// that ended (and of jobs detached again), keeps titles.
     fn follow_tasks(&mut self) {
         let tasks = task::list();
-        let alive = |slot: usize, id: u32| tasks.iter().any(|t| t.slot == slot && t.id == id && t.state != task::State::Dead);
+        let keep = |slot: usize, id: u32| {
+            tasks.iter().any(|t| t.slot == slot && t.id == id && t.state != task::State::Dead && t.wants_window())
+        };
         let gone: Vec<(u32, usize)> =
-            self.desk.windows.iter().filter(|w| !alive(w.slot, w.task)).map(|w| (w.id, w.slot)).collect();
+            self.desk.windows.iter().filter(|w| !keep(w.slot, w.task)).map(|w| (w.id, w.slot)).collect();
         for (id, slot) in gone {
             // The flag belongs to the slot: a new task there must not inherit it.
             if !tasks.iter().any(|t| t.slot == slot && t.state != task::State::Dead) {
@@ -719,7 +730,7 @@ impl Manager {
             self.desk.remove(id);
         }
         let me = self.me;
-        for t in tasks.iter().filter(|t| t.slot != me && t.state != task::State::Dead) {
+        for t in tasks.iter().filter(|t| t.slot != me && t.state != task::State::Dead && t.wants_window()) {
             if self.desk.by_task(t.id).is_none() {
                 self.open(t.slot, t.id, DEFAULT_GRID);
             }

@@ -17,6 +17,7 @@
 //! window. Serial mirrors the screen of the focused window (`show`).
 
 use crate::display::{self, CursorShape};
+use crate::job::{self, Ring};
 use crate::serial::{Serial, COM1};
 use crate::sync::SpinLock;
 use crate::task::{self, MAX_TASKS};
@@ -62,6 +63,11 @@ struct Console {
     /// On the windowed desktop: the pixel layers of the windows that draw pixels (`has_pixels`),
     /// by task slot.
     surfaces: [Option<Box<Surface>>; MAX_TASKS],
+    /// Background jobs' output (what they print, also kept here), by task slot, with the task's
+    /// id (`job.rs`).
+    outputs: [Option<(u32, Box<Ring>)>; MAX_TASKS],
+    /// The output of the last jobs that ended, oldest first (filled from the front).
+    kept: [Option<(u32, Box<Ring>)>; job::KEPT],
 }
 
 fn screen_of<'a>(boot: &'a mut Screen, screens: &'a mut [Option<Box<Screen>>], slot: usize) -> Option<&'a mut Screen> {
@@ -229,6 +235,9 @@ impl Console {
 
 impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        if let Some((_, ring)) = self.outputs.get_mut(task::current()).and_then(Option::as_mut) {
+            ring.push(s.as_bytes());
+        }
         let (screen, visible, serial, serial_attr) = self.current();
         let Some(screen) = screen else { return Ok(()) };
         screen.write_str(s)?;
@@ -254,6 +263,8 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     windowed: false,
     new_grid: (80, 25),
     surfaces: [const { None }; MAX_TASKS],
+    outputs: [const { None }; MAX_TASKS],
+    kept: [const { None }; job::KEPT],
 });
 
 pub fn init() {
@@ -639,7 +650,8 @@ pub fn create_screen(slot: usize) -> bool {
     true
 }
 
-/// Throws away task `slot`'s screen. If it was shown, the boot task's screen is shown instead.
+/// Throws away task `slot`'s screen (and an output ring that `retire_output` did not keep). If it
+/// was shown, the boot task's screen is shown instead.
 pub fn remove_screen(slot: usize) {
     let old = {
         let mut console = CONSOLE.lock();
@@ -648,9 +660,62 @@ pub fn remove_screen(slot: usize) {
         }
         let screen = console.screens.get_mut(slot).and_then(Option::take);
         let layer = console.surfaces.get_mut(slot).and_then(Option::take);
-        (screen, layer)
+        let ring = console.outputs.get_mut(slot).and_then(Option::take);
+        (screen, layer, ring)
     };
     drop(old);
+}
+
+// --- Background jobs' output (`job.rs`) ---
+
+/// From now on what task `slot` (id `id`, a job about to start) prints is also kept in `ring`.
+pub fn install_output(slot: usize, id: u32, ring: Box<Ring>) {
+    let old = CONSOLE.lock().outputs.get_mut(slot).and_then(|o| o.replace((id, ring)));
+    drop(old);
+}
+
+/// Task `slot` has ended: its output (if it is a job) joins the kept ones, the oldest of which
+/// goes if `job::KEPT` are kept already.
+pub fn retire_output(slot: usize) {
+    let gone = {
+        let mut console = CONSOLE.lock();
+        let Some(entry) = console.outputs.get_mut(slot).and_then(Option::take) else { return };
+        let kept = &mut console.kept;
+        match kept.iter().position(Option::is_none) {
+            Some(free) => {
+                kept[free] = Some(entry);
+                None
+            }
+            None => {
+                kept.rotate_left(1);
+                kept[job::KEPT - 1].replace(entry)
+            }
+        }
+    };
+    drop(gone);
+}
+
+/// How many bytes job `id` has printed so far (`None` if no output of it is kept).
+pub fn output_total(id: u32) -> Option<u64> {
+    let console = CONSOLE.lock();
+    let Console { outputs, kept, .. } = &*console;
+    outputs.iter().chain(kept.iter()).flatten().find(|(i, _)| *i == id).map(|(_, ring)| ring.total())
+}
+
+/// Appends to `out` what job `id` (running, or one of the last that ended) printed after its
+/// first `from` bytes, as much as `out`'s spare capacity holds, and returns how many it has
+/// printed in all; `None` if no output of it is kept.
+pub fn output_since(id: u32, from: u64, out: &mut Vec<u8>) -> Option<u64> {
+    let console = CONSOLE.lock();
+    let Console { outputs, kept, .. } = &*console;
+    let (_, ring) = outputs.iter().chain(kept.iter()).flatten().find(|(i, _)| *i == id)?;
+    Some(ring.bytes_since(from, out))
+}
+
+/// Forgets the output of the jobs that ended (`jobs -c`).
+pub fn forget_outputs() {
+    let gone = core::mem::replace(&mut CONSOLE.lock().kept, [const { None }; job::KEPT]);
+    drop(gone);
 }
 
 /// The task slot whose screen is shown.

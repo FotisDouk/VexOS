@@ -130,6 +130,29 @@ pub fn free(slot: usize) {
     }
 }
 
+/// The owner of a program slot taken for a task that does not exist yet.
+const RESERVED: usize = usize::MAX;
+
+/// Takes a free program slot for a background job about to start, so that a program started
+/// right after it cannot take it first: `give` hands it to the job's task before that runs, and
+/// `run_image` uses it; `free` gives it back if the job cannot start.
+pub fn reserve() -> Option<usize> {
+    alloc(RESERVED)
+}
+
+/// Hands a slot taken with `reserve` to task `task`.
+pub fn give(slot: usize, task: usize) {
+    if let Some(owner) = OWNER.lock().get_mut(slot).filter(|o| **o == Some(RESERVED)) {
+        *owner = Some(task);
+    }
+}
+
+/// How many more programs can start now.
+pub fn free_slots() -> usize {
+    let owners = OWNER.lock();
+    (0..MAX_SLOTS).filter(|&i| owners[i].is_none() && USABLE[i].load(Ordering::Relaxed)).count()
+}
+
 /// Frees whatever program slot a task that ended (or was killed) still had.
 pub fn release_task(task: usize) {
     for owner in OWNER.lock().iter_mut() {

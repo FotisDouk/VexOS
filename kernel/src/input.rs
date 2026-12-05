@@ -4,7 +4,8 @@
 //! take its hotkeys (Alt+Tab), and puts every other key in the key queue of the foreground task.
 //! Each task reads its own queue with `read_key`. While the desktop runs only its manager task
 //! pumps, so keys always go to the task in front even when that task is busy; otherwise whoever
-//! reads input pumps.
+//! reads input pumps, except a background job (`job.rs`), which waits for keys that only a window
+//! of its own can give it.
 
 use crate::sync::SpinLock;
 use crate::task::{self, MAX_TASKS};
@@ -195,8 +196,15 @@ fn route(key: Key, from_keyboard: bool) {
     push(foreground, key);
 }
 
-fn may_pump(slot: usize) -> bool {
-    !crate::desktop::is_active() || crate::desktop::is_manager(slot)
+/// Whether task `slot` (`job`: a background job) pumps input when it reads keys: the desktop's
+/// manager while a desktop runs, otherwise any task but a job (whose keys can only come through a
+/// window of its own, so it has nothing to pump for).
+fn may_pump(slot: usize, job: impl FnOnce() -> bool) -> bool {
+    if crate::desktop::is_active() {
+        crate::desktop::is_manager(slot)
+    } else {
+        !job()
+    }
 }
 
 /// Returns the next key for the running task, sleeping while there is none.
@@ -207,12 +215,23 @@ pub fn read_key() -> Key {
     read_key_until(|| false).unwrap_or(Key::Close)
 }
 
+/// While a background job waits in `read_key_until`: it "needs input" (`tasks`, `jobs`).
+struct Waiting(usize);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        task::set_needs_input(self.0, false);
+    }
+}
+
 /// Like `read_key`, but gives up (`None`) as soon as `stop` returns true. `stop` is checked at
 /// least every timer tick, e.g. so an editor can redraw itself when the display changes.
 pub fn read_key_until(stop: impl Fn() -> bool) -> Option<Key> {
     let me = task::current();
+    let job = task::is_job(me);
+    let _waiting = job.then(|| Waiting(me));
     loop {
-        if may_pump(me) {
+        if may_pump(me, || job) {
             pump();
         }
         if let Some(key) = pop(me) {
@@ -227,6 +246,9 @@ pub fn read_key_until(stop: impl Fn() -> bool) -> Option<Key> {
         if stop() {
             return None;
         }
+        if job {
+            task::set_needs_input(me, true);
+        }
         task::wait_input();
     }
 }
@@ -234,7 +256,7 @@ pub fn read_key_until(stop: impl Fn() -> bool) -> Option<Key> {
 /// The next key for the running task, if one is waiting.
 pub fn try_read_key() -> Option<Key> {
     let me = task::current();
-    if may_pump(me) {
+    if may_pump(me, || task::is_job(me)) {
         pump();
     }
     pop(me)

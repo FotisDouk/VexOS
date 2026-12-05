@@ -106,6 +106,7 @@ pub fn run() {
     test_only("Alt+Tab switcher", switcher);
     test_only("Alt+Tab list longer than the screen", switcher_list);
     test_only("desktop commands outside the desktop", desktop_commands);
+    test_only("background jobs", background_jobs);
     test_only("screens change size", screen_resize);
     test_only("text drawn as pixels", glyph_drawing);
     test_only("display mode names", display_names);
@@ -124,6 +125,8 @@ pub fn run() {
     test_only("the wallpaper picture", crate::wm::selftest::wallpaper);
     #[cfg(feature = "qemu-test")]
     test_only("the windowed desktop", crate::wm::selftest::live_desktop);
+    #[cfg(feature = "qemu-test")]
+    test_only("background jobs on the desktop", crate::wm::selftest::live_jobs);
     test_only("opening apps (outside the desktop)", crate::desktop::selftest::launching);
     #[cfg(feature = "qemu-test")]
     test_only("apps in windows", crate::desktop::selftest::apps_in_windows);
@@ -1559,7 +1562,191 @@ fn desktop_commands() {
     assert!(run("kill 9999").unwrap_err().contains("no task 9999"));
     assert_eq!(run("kill").unwrap_err(), "usage: kill [-f] <id...>");
     let help = run("help").expect("help");
-    assert!(help.contains("Desktop:") && help.contains("desktop start tasks kill exit"), "help: {help}");
+    assert!(help.contains("Desktop:") && help.contains("desktop start tasks jobs fg kill exit"), "help: {help}");
+    // background jobs, as far as they need no running job (the rest: `background_jobs`)
+    assert_eq!(run("jobs").expect("jobs"), "no background jobs (a trailing & starts one, e.g. 'clock &')\n");
+    assert_eq!(run("fg").unwrap_err(), "usage: fg <id>");
+    assert!(run("fg 0").unwrap_err().contains("not a background job"));
+    assert!(run("fg 9999").unwrap_err().contains("no task 9999"));
+    assert!(run("jobs -o 0").unwrap_err().contains("not a background job"));
+}
+
+/// Background jobs (`clock &`) outside the desktop: the `&` parser, starting programs and scripts
+/// as jobs, their output, `needs input`, `tasks`, `jobs`, `fg`, how they end (reported once), the
+/// program slots, `kill` and `jobs -c`.
+fn background_jobs() {
+    use crate::job;
+    static KEY: AtomicU64 = AtomicU64::new(0);
+    task::reap();
+    drop(task::take_finished(task::id_of(task::BOOT)));
+    let boot = task::id_of(task::BOOT);
+    job::check();
+
+    // Only a last `&` outside quotes asks for a job.
+    let words = |list: &[&str]| -> Vec<String> { list.iter().map(|&w| String::from(w)).collect() };
+    let split = |line: &str| shell::split_background(line).ok();
+    assert_eq!(split("clock &"), Some((words(&["clock"]), true)));
+    assert_eq!(split("  hello a \"b c\"   & "), Some((words(&["hello", "a", "b c"]), true)));
+    assert_eq!(split("print \"a & b\""), Some((words(&["print", "a & b"]), false)));
+    assert_eq!(split("print a \"&\""), Some((words(&["print", "a", "&"]), false)));
+    assert_eq!(split("print a & b"), Some((words(&["print", "a", "&", "b"]), false)));
+    assert_eq!(split("clock&"), Some((words(&["clock&"]), false)));
+    assert_eq!(split(""), Some((Vec::new(), false)));
+    assert!(split("&").is_none() && split("  &  ").is_none(), "a line of only & is an error");
+
+    let mut sh = Shell::new();
+    let mut run = |line: &str| -> Result<String, String> {
+        let mut out = String::new();
+        match sh.execute(line, &mut out) {
+            Ok(()) => Ok(out),
+            Err(CmdError::Usage) => Err(String::from("usage")),
+            Err(CmdError::Message(m)) => Err(m),
+        }
+    };
+    let started = |out: Result<String, String>, name: &str| -> u32 {
+        let out = out.unwrap_or_else(|e| panic!("starting {name}: {e}"));
+        let (id, rest) = out.strip_prefix("[task ").and_then(|r| r.split_once("] ")).unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(rest, alloc::format!("{name} started in the background\n"));
+        id.parse().expect("a task id")
+    };
+    let ended = |id: u32| wait_for("the job to end", || task::slot_of(id).is_none());
+    let reported = || -> Vec<String> { task::take_finished_jobs(boot).iter().map(job::finish_line).collect() };
+    assert_eq!(run("print \"a & b\""), Ok(String::from("a & b\n")), "a quoted & is text");
+    assert!(run("&").unwrap_err().contains("in the background"));
+    assert_eq!(run("# a comment &"), Ok(String::new()));
+    assert!(run("ls &").unwrap_err().contains("ls is a command"));
+    assert_eq!(run("nosuchprogram &"), Err(String::from("no such program: nosuchprogram")));
+    assert!(run("/docs/index.txt &").unwrap_err().contains("only programs"));
+    assert_eq!(task::running_jobs(), 0, "nothing was started");
+
+    // A job that waits for a key: `needs input`, listed by `tasks` and `jobs`; `jobs -o` and `fg`
+    // (until a key, pushed first) show what it printed; it runs on until it gets its key.
+    KEY.store(0, Ordering::Relaxed);
+    let (slot, id) = task::spawn_job("selftest keys", None, || {
+        println!("waiting for a key");
+        if let Key::Char(c) = input::read_key() {
+            KEY.store(c as u64, Ordering::Relaxed);
+        }
+        println!("got one");
+    })
+    .expect("a job");
+    assert!(task::is_job(slot) && !task::is_attached(slot));
+    wait_for("the job to wait for a key", || task::needs_input(slot));
+    let tasks = run("tasks").expect("tasks");
+    assert!(tasks.lines().any(|l| l.contains("needs input") && l.ends_with("selftest keys &")), "tasks: {tasks}");
+    let jobs = run("jobs").expect("jobs");
+    assert!(jobs.starts_with("    ID  STATE        RUN TIME  MEMORY  NAME\n"), "jobs: {jobs}");
+    assert!(jobs.contains(&alloc::format!("{id:>4}  needs input")) && jobs.contains("selftest keys\n"), "jobs: {jobs}");
+    assert_eq!(run(&alloc::format!("jobs -o {id}")), Ok(String::from("waiting for a key\n")));
+    input::push(task::BOOT, Key::Char(b' '));
+    let fg = run(&alloc::format!("fg {id}")).expect("fg");
+    assert_eq!(
+        fg,
+        alloc::format!(
+            "-- task {id} (selftest keys); any key goes back to the shell --\nwaiting for a key\n-- back to the shell; task {id} keeps running --\n"
+        )
+    );
+    assert!(task::is_alive(slot) && KEY.load(Ordering::Relaxed) == 0, "the shell's key is not the job's");
+    input::push(slot, Key::Char(b'k'));
+    ended(id);
+    assert_eq!(KEY.load(Ordering::Relaxed), b'k' as u64);
+    let jobs = run("jobs").expect("jobs");
+    assert!(jobs.contains(&alloc::format!("{id:>4}  done")), "an ended job is listed until reported: {jobs}");
+    assert_eq!(run(&alloc::format!("jobs -o {id}")), Ok(String::from("waiting for a key\ngot one\n")), "its output stays");
+    assert!(run(&alloc::format!("fg {id}")).unwrap_err().contains("has ended"));
+    assert_eq!(reported(), [alloc::format!("[task {id}] selftest keys finished (exit code 0)")]);
+    assert_eq!(reported(), Vec::<String>::new(), "reported once");
+    assert!(run("jobs").unwrap().starts_with("no background jobs"), "a reported job leaves the list");
+
+    // `fg` follows the output until the job ends.
+    let (_, later) = task::spawn_job("selftest later", None, || {
+        println!("first");
+        pit::sleep_ms(100);
+        crate::print!("later");
+    })
+    .expect("a job");
+    let fg = run(&alloc::format!("fg {later}")).expect("fg");
+    assert!(fg.contains("first\n") && fg.ends_with(&alloc::format!("later\n-- task {later} has ended --\n")), "fg: {fg}");
+    ended(later);
+    // A job whose command fails says so in its output.
+    let (_, id) = task::spawn_job("selftest bad path", None, || job::run("/no/such.vex", &[], "/")).expect("a job");
+    ended(id);
+    assert!(run(&alloc::format!("jobs -o {id}")).unwrap().starts_with("error: "));
+    assert_eq!(
+        reported(),
+        [
+            alloc::format!("[task {later}] selftest later finished (exit code 0)"),
+            alloc::format!("[task {id}] selftest bad path failed ('jobs -o {id}' shows why)")
+        ]
+    );
+    if !program_ram() {
+        run("jobs -c").expect("jobs -c");
+        return;
+    }
+
+    // Programs as jobs: their exit code, a crash; one from /programs with arguments; a script.
+    let (_, id) = task::spawn_job("selftest code", None, || drop(run_asm("mov eax, 3\nret", ""))).expect("a job");
+    ended(id);
+    assert_eq!(reported(), [alloc::format!("[task {id}] selftest code finished (exit code 3)")]);
+    let (_, id) = task::spawn_job("selftest crash", None, || drop(run_asm("ud2", ""))).expect("a job");
+    ended(id);
+    assert_eq!(reported(), [alloc::format!("[task {id}] selftest crash crashed: #UD invalid opcode")]);
+    let free = paging::free_slots();
+    let id = started(run("hello world &"), "hello");
+    ended(id);
+    assert_eq!(run(&alloc::format!("jobs -o {id}")), Ok(String::from("Hello from an assembly program!\nYou said: world\n")));
+    assert_eq!(reported(), [alloc::format!("[task {id}] hello finished (exit code 0)")]);
+    assert_eq!(paging::free_slots(), free, "its program slot is free again");
+    let id = started(run("colors.v &"), "colors.v");
+    ended(id);
+    assert!(run(&alloc::format!("jobs -o {id}")).unwrap().ends_with("Back to normal. Put commands in /system/startup.v to run them at every boot.\n"));
+    assert_eq!(reported(), [alloc::format!("[task {id}] colors.v finished (exit code 0)")]);
+
+    // Clocks until the program slots run out: the next one is refused at once and nothing is
+    // left over; `kill` stops one and frees its slot; `kill -f` ends one at once.
+    let mut clocks = Vec::new();
+    loop {
+        match run("start clock &") {
+            Ok(out) => clocks.push(started(Ok(out), "clock")),
+            Err(e) => {
+                assert!(e.starts_with("no free program memory"), "{e}");
+                break;
+            }
+        }
+        assert!(clocks.len() <= paging::MAX_SLOTS, "more clocks than program slots");
+    }
+    assert_eq!((clocks.len(), paging::free_slots()), (free, 0), "every free slot took a clock");
+    assert_eq!(task::running_jobs(), clocks.len(), "the refused one left no task");
+    let first = clocks[0];
+    wait_for("the clock to tick", || {
+        console::output_since(first, 0, &mut Vec::with_capacity(256)).is_some_and(|n| n > 0)
+    });
+    let jobs = run("jobs").expect("jobs");
+    assert_eq!(jobs.lines().filter(|l| l.contains("slot ") && l.ends_with(" clock")).count(), clocks.len(), "jobs: {jobs}");
+    assert_eq!(run(&alloc::format!("kill {first}")), Ok(alloc::format!("asked task {first} to close\n")));
+    ended(first);
+    assert_eq!(paging::free_slots(), 1, "the stopped clock's slot is free");
+    assert!(run(&alloc::format!("jobs -o {first}")).unwrap().contains(" shown 1 times"));
+    assert_eq!(reported(), [alloc::format!("[task {first}] clock was stopped")]);
+    let last = clocks[clocks.len() - 1];
+    assert_eq!(run(&alloc::format!("kill -f {last}")), Ok(alloc::format!("killed task {last}\n")));
+    assert_eq!(reported(), [alloc::format!("[task {last}] clock was ended at once (kill -f)")]);
+    let rest: Vec<String> = clocks[1..clocks.len() - 1].iter().map(|id| alloc::format!("{id}")).collect();
+    if !rest.is_empty() {
+        run(&alloc::format!("kill {}", rest.join(" "))).expect("kill");
+    }
+    wait_for("the clocks to stop", || task::running_jobs() == 0);
+    task::reap();
+    assert_eq!(paging::free_slots(), free, "every slot is free again");
+    assert_eq!(reported().len(), rest.len());
+
+    // `jobs -c` forgets what ended, and its output.
+    let (_, id) = task::spawn_job("selftest forgotten", None, || println!("bye")).expect("a job");
+    ended(id);
+    assert_eq!(run("jobs -c"), Ok(String::from("forgot 1 job that had ended\n")));
+    assert!(run(&alloc::format!("jobs -o {id}")).unwrap_err().contains("no output kept"));
+    assert!(run("jobs").unwrap().starts_with("no background jobs"));
+    assert_eq!(reported(), Vec::<String>::new());
 }
 
 fn rtc_read() {
@@ -2508,7 +2695,7 @@ fn task_limit() {
         }) {
             Ok(slot) => slots.push(slot),
             Err(e) => {
-                assert_eq!(e, "too many tasks");
+                assert_eq!(e, "no free task slot");
                 break;
             }
         }

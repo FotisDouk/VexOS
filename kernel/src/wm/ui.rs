@@ -1678,12 +1678,22 @@ impl Ui {
         if line.is_empty() {
             return;
         }
-        let result = runbox::resolve(&line).and_then(|(path, args)| {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            crate::desktop::open(&path, &args, DESKTOP_DIR, false).map(drop).map_err(|e| match e {
-                CmdError::Message(m) => m,
-                _ => format!("{path}: could not run it"),
-            })
+        let result = runbox::resolve(&line).and_then(|what| match what {
+            runbox::Line::Open(path, args) => {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                crate::desktop::open(&path, &args, DESKTOP_DIR, false).map(drop).map_err(|e| match e {
+                    CmdError::Message(m) => m,
+                    _ => format!("{path}: could not run it"),
+                })
+            }
+            // `clock &`: a background job, found as the shell finds it from /desktop
+            runbox::Line::Job(words) => {
+                let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                crate::shell::Shell::with_cwd(DESKTOP_DIR).start_job(&words).map(drop).map_err(|e| match e {
+                    CmdError::Message(m) => m,
+                    _ => String::from("could not start it"),
+                })
+            }
         });
         match result {
             Ok(()) => {

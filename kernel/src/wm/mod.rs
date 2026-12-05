@@ -4,10 +4,11 @@
 //! fallback. The task that runs it is the manager, as on the text desktop: the only code that
 //! pumps input and draws the screen.
 //!
-//! * **Windows** are tasks' screens: every task started on the desktop gets one, and its screen
-//!   is resized to the window's client area (`console::resize_screen`), so terminals, editors
-//!   and programs run unchanged. The window table (`Desk`) belongs to the manager; other tasks
-//!   reach it through `request`.
+//! * **Windows** are tasks' screens: every task gets one, but a background job only while `fg`
+//!   has attached it (`job.rs`; closing that window detaches it, and leaving the desktop closes
+//!   no job). A screen is resized to its window's client area (`console::resize_screen`), so
+//!   terminals, editors and programs run unchanged. The window table (`Desk`) belongs to the
+//!   manager; other tasks reach it through `request`.
 //! * **Drawing** (`compose.rs`): everything is composed into a back buffer in RAM, only the
 //!   damaged rectangles, and copied to the framebuffer (`display::blit`). Screens note their
 //!   changed cells (`console::take_damage`), the compositor draws those cells' glyphs.
@@ -212,9 +213,12 @@ pub fn forget(slot: usize) {
     }
 }
 
-/// Closes task `slot`'s window the way its app wants (see `QuitByKey`).
+/// Closes task `slot`'s window the way its app wants (see `QuitByKey`). A background job's
+/// window (`fg`) is only taken away: the job runs on, detached (`job.rs`).
 pub fn close_task(slot: usize) {
-    if QUIT_BY_KEY.get(slot).is_some_and(|f| f.load(Ordering::Acquire)) {
+    if crate::task::is_job(slot) {
+        crate::task::detach(slot);
+    } else if QUIT_BY_KEY.get(slot).is_some_and(|f| f.load(Ordering::Acquire)) {
         // It wakes at the next tick at the latest (`task::wait_input`).
         crate::input::push(slot, Key::Ctrl(b'q'));
     } else {

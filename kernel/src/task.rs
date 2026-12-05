@@ -22,6 +22,10 @@
 //! task is freed, how it ended (`Exit`) is kept in a small table until someone collects it
 //! (`take_finished`, `take_exit`); the oldest records go first if nobody does.
 //!
+//! Kinds: a task is a `Window` task (the shell, a terminal, an app: on the desktop it has a
+//! window) or a background `Job` (`spawn_job`, see `job.rs`): no window unless `fg` attached one,
+//! its output also kept in a ring, and nothing but `kill` or its own end stops it.
+//!
 //! Why this is safe without more locking: `SpinLock` disables interrupts while it is held, so a
 //! task can only be interrupted (and switched away from) while it holds no lock. For the same
 //! reason the scheduler may take the task table's lock: whoever it interrupted cannot hold it.
@@ -80,6 +84,18 @@ pub enum Exit {
     Stopped,
     /// It was ended at once by `kill`.
     Killed,
+    /// A background job's command failed without a program's ending to tell (the program could
+    /// not be started, or a script stopped at an error); its output says why.
+    Failed,
+}
+
+/// What a task is to the desktop (see the module docs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// The shell, a terminal, an editor, an app: on the desktop it has a window.
+    Window,
+    /// A background job (`clock &`): no window unless `fg` attached one.
+    Job,
 }
 
 /// A task that has ended and been freed, until someone collects it. Holds no heap memory, so
@@ -94,6 +110,8 @@ pub struct Finished {
     pub exit: Exit,
     /// Timer ticks it ran for.
     pub ticks: u64,
+    /// It was a background job.
+    pub job: bool,
 }
 
 /// Bytes of a task's name kept in its `Finished` record.
@@ -126,6 +144,7 @@ struct Task {
     /// Id of the task that spawned it.
     parent: u32,
     exit: Exit,
+    kind: Kind,
 }
 
 impl Task {
@@ -140,6 +159,7 @@ impl Task {
         ticks: 0,
         parent: 0,
         exit: Exit::Done,
+        kind: Kind::Window,
     };
 }
 
@@ -169,6 +189,10 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static BREAK: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
 /// The task has been asked to close.
 static CLOSE: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
+/// A job that `fg` gave a window (on the windowed desktop): it has one until it is detached.
+static ATTACHED: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
+/// A job is waiting for a key (set and cleared by `input::read_key_until`).
+static NEEDS_INPUT: [AtomicBool; MAX_TASKS] = [const { AtomicBool::new(false) }; MAX_TASKS];
 
 /// The software interrupt that enters the scheduler.
 pub const VEC_YIELD: u64 = 0x81;
@@ -269,10 +293,35 @@ extern "C" fn task_entry(arg: u64) -> ! {
     exit()
 }
 
+/// What `spawn` says when every task slot is taken.
+pub const NO_SLOT: &str = "no free task slot";
+
 /// Starts a new task running `f`, with its own screen. Returns its slot.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'static str> {
+    spawn_as(name, Kind::Window, None, f).map(|(slot, _)| slot)
+}
+
+/// Starts a background job running `f` (see `job.rs`): a task with its own screen and an output
+/// ring, and no window. `program` is a program slot taken for it with `paging::reserve`, handed
+/// over before it runs (on an error it stays the caller's to free). Returns its slot and its id
+/// (a short job may have ended, and its slot gone to another task, before the caller asks).
+pub fn spawn_job(name: &str, program: Option<usize>, f: impl FnOnce() + Send + 'static) -> Result<(usize, u32), &'static str> {
+    spawn_as(name, Kind::Job, program, f)
+}
+
+fn spawn_as(
+    name: &str,
+    kind: Kind,
+    program: Option<usize>,
+    f: impl FnOnce() + Send + 'static,
+) -> Result<(usize, u32), &'static str> {
     const NO_MEMORY: &str = "not enough memory for a new task";
     reap();
+    // A job's output ring, made first: nothing can fail once the task has its id.
+    let ring = match kind {
+        Kind::Job => Some(Box::new(crate::job::Ring::try_new(crate::job::OUTPUT).ok_or(NO_MEMORY)?)),
+        Kind::Window => None,
+    };
     let entry: Box<Entry> = Box::new(Box::new(f));
     let arg = Box::into_raw(entry) as u64;
     let drop_entry = || drop(unsafe { Box::from_raw(arg as *mut Entry) });
@@ -288,13 +337,16 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'s
     let Some(slot) = (0..MAX_TASKS).find(|&i| i != BOOT && i != IDLE && tasks.slots[i].state == State::Free) else {
         drop(tasks);
         drop_entry();
-        return Err("too many tasks");
+        return Err(NO_SLOT);
     };
     // Reserved, and not runnable until it has a screen. `reap` skips it: it has no stack yet.
     tasks.slots[slot].state = State::Dead;
+    tasks.slots[slot].kind = kind;
     drop(tasks);
     BREAK[slot].store(false, Ordering::Relaxed);
     CLOSE[slot].store(false, Ordering::Relaxed);
+    ATTACHED[slot].store(false, Ordering::Relaxed);
+    NEEDS_INPUT[slot].store(false, Ordering::Relaxed);
     crate::input::clear_queue(slot);
     crate::mouse::forget(slot);
     crate::wm::forget(slot);
@@ -305,9 +357,20 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'s
         return Err(NO_MEMORY);
     }
 
+    let id = {
+        let mut tasks = TASKS.lock();
+        let id = tasks.next_id;
+        tasks.next_id += 1;
+        id
+    };
+    // Before it can run: its first words go into the ring, and its program finds its slot.
+    if let Some(ring) = ring {
+        console::install_output(slot, id, ring);
+    }
+    if let Some(program) = program {
+        crate::paging::give(program, slot);
+    }
     let mut tasks = TASKS.lock();
-    let id = tasks.next_id;
-    tasks.next_id += 1;
     let task = &mut tasks.slots[slot];
     task.id = id;
     task.name = name;
@@ -318,8 +381,9 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'s
     task.ticks = 0;
     task.parent = parent;
     task.exit = Exit::Done;
+    task.kind = kind;
     task.state = State::Ready;
-    Ok(slot)
+    Ok((slot, id))
 }
 
 /// Frees the stacks and screens of tasks that have ended, and records how they ended.
@@ -338,13 +402,17 @@ pub fn reap() {
                     while !name.is_char_boundary(len) {
                         len -= 1;
                     }
+                    let job = task.kind == Kind::Job;
+                    // A job that ended on its own after `kill` asked it to was stopped.
+                    let stopped = job && task.exit == Exit::Done && CLOSE[i].load(Ordering::Relaxed);
                     let mut finished = Finished {
                         id: task.id,
                         parent: task.parent,
                         name: [0; FINISHED_NAME],
                         name_len: len as u8,
-                        exit: task.exit,
+                        exit: if stopped { Exit::Stopped } else { task.exit },
                         ticks: task.ticks,
+                        job,
                     };
                     finished.name[..len].copy_from_slice(&name.as_bytes()[..len]);
                     (i, stack, name, finished)
@@ -355,6 +423,10 @@ pub fn reap() {
         drop(stack);
         drop(name);
         record_finished(finished);
+        ATTACHED[slot].store(false, Ordering::Relaxed);
+        NEEDS_INPUT[slot].store(false, Ordering::Relaxed);
+        // A job's output stays for `jobs -o` a while.
+        console::retire_output(slot);
         console::remove_screen(slot);
         crate::paging::release_task(slot);
         crate::input::clear_queue(slot);
@@ -524,6 +596,7 @@ pub fn restart_ids() {
         tasks.next_id = 1;
         drop(tasks);
         FINISHED.lock().clear();
+        console::forget_outputs();
     }
 }
 
@@ -551,10 +624,22 @@ pub fn set_exit(exit: Exit) {
     TASKS.lock().slots[current()].exit = exit;
 }
 
+/// `set_exit`, unless the running task's ending is already more than `Done`.
+pub fn set_exit_if_done(exit: Exit) {
+    let mut tasks = TASKS.lock();
+    let task = &mut tasks.slots[current()];
+    if task.exit == Exit::Done {
+        task.exit = exit;
+    }
+}
+
 fn record_finished(finished: Finished) {
     let mut table = FINISHED.lock();
     if table.len() >= FINISHED_LEN {
-        table.remove(0);
+        // The oldest window task's record goes first (nobody collects those on the desktop): a
+        // job's stays for its terminal's next prompt and `jobs` while there are others.
+        let oldest = table.iter().position(|f| !f.job).unwrap_or(0);
+        table.remove(oldest);
     }
     // Never allocates: `init` reserved room for every record.
     table.push(finished);
@@ -583,6 +668,83 @@ pub fn take_exit(id: u32) -> Option<Exit> {
     let mut table = FINISHED.lock();
     let at = table.iter().position(|f| f.id == id)?;
     Some(table.remove(at).exit)
+}
+
+/// Collects the ended background jobs that task `parent` (an id) started, oldest first (what
+/// its shell reports before the next prompt). Other records stay.
+pub fn take_finished_jobs(parent: u32) -> Vec<Finished> {
+    reap();
+    let mut table = FINISHED.lock();
+    let mut taken = Vec::new();
+    table.retain(|f| {
+        if f.job && f.parent == parent {
+            taken.push(*f);
+            false
+        } else {
+            true
+        }
+    });
+    drop(table);
+    taken
+}
+
+/// The ended background jobs nobody has collected yet, oldest first (`jobs` lists them).
+pub fn finished_jobs() -> Vec<Finished> {
+    reap();
+    let table = FINISHED.lock();
+    let jobs: Vec<Finished> = table.iter().filter(|f| f.job).copied().collect();
+    drop(table);
+    jobs
+}
+
+/// Forgets every ended background job (`jobs -c`). Returns how many there were.
+pub fn forget_finished_jobs() -> usize {
+    reap();
+    let mut table = FINISHED.lock();
+    let before = table.len();
+    table.retain(|f| !f.job);
+    before - table.len()
+}
+
+// --- Background jobs ---
+
+/// Task `slot` is a background job.
+pub fn is_job(slot: usize) -> bool {
+    TASKS.lock().slots.get(slot).is_some_and(|t| t.kind == Kind::Job && t.state != State::Free)
+}
+
+/// Gives job `slot` a window (`fg` on the windowed desktop): the desktop opens one for it.
+pub fn attach(slot: usize) {
+    if let Some(flag) = ATTACHED.get(slot) {
+        flag.store(true, Ordering::Release);
+    }
+}
+
+/// Takes job `slot`'s window away (it was closed, or the desktop ended); the job runs on.
+pub fn detach(slot: usize) {
+    if let Some(flag) = ATTACHED.get(slot) {
+        flag.store(false, Ordering::Release);
+    }
+}
+
+pub fn is_attached(slot: usize) -> bool {
+    ATTACHED.get(slot).is_some_and(|f| f.load(Ordering::Acquire))
+}
+
+/// Job `slot` is waiting for a key (or not any more).
+pub fn set_needs_input(slot: usize, on: bool) {
+    if let Some(flag) = NEEDS_INPUT.get(slot) {
+        flag.store(on, Ordering::Release);
+    }
+}
+
+pub fn needs_input(slot: usize) -> bool {
+    NEEDS_INPUT.get(slot).is_some_and(|f| f.load(Ordering::Acquire))
+}
+
+/// How many background jobs are running.
+pub fn running_jobs() -> usize {
+    TASKS.lock().slots.iter().filter(|t| t.kind == Kind::Job && !matches!(t.state, State::Free | State::Dead)).count()
 }
 
 // --- Ctrl-C and close requests ---
@@ -644,6 +806,18 @@ pub struct Info {
     pub ticks: u64,
     /// The id of the task that started it.
     pub parent: u32,
+    pub kind: Kind,
+    /// A job that `fg` gave a window.
+    pub attached: bool,
+    /// A job waiting for a key.
+    pub needs_input: bool,
+}
+
+impl Info {
+    /// On the desktop it has a window: it is not a job, or `fg` gave the job one.
+    pub fn wants_window(&self) -> bool {
+        self.kind == Kind::Window || self.attached
+    }
 }
 
 /// The tasks that exist, except the idle task, in slot order.
@@ -662,6 +836,9 @@ pub fn list() -> Vec<Info> {
             priority: t.priority,
             ticks: t.ticks,
             parent: t.parent,
+            kind: t.kind,
+            attached: is_attached(slot),
+            needs_input: needs_input(slot),
         })
         .collect()
 }
