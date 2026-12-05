@@ -234,9 +234,10 @@ desktop in the DESK column (commands/desktop.txt).
                 (Esc or another key cancels); the keyboard goes to the next
                 window here
 Going to a desktop shows a label, "Desktop 2", for a moment in the lower
-middle of the screen. A number with no desktop says "no desktop 7" and
-changes nothing; Alt+N at eight desktops says "at most 8 desktops". Alt+H
-(show the desktop) works on the desktop you are on only.
+middle of the screen (not from the Task View, below). A number with no
+desktop says "no desktop 7" and changes nothing; Alt+N at eight desktops
+says "at most 8 desktops". Alt+H (show the desktop) works on the desktop
+you are on only.
 The window menu has "Move to desktop" (key D): it opens a list of
 Desktop 1 to 8 (the current one is grey) and "New desktop" (N), and the
 window goes there. The taskbar button's menu is the same menu.
@@ -248,9 +249,10 @@ number, a miniature of its windows, how many windows it has) and a dashed
 "+" tile, New desktop, while there are fewer than eight. Below, a card for
 each window of the chosen desktop, a picture of the window with its icon
 and title (a minimised window says "(min)"). The picture is made again
-about every quarter second; a window too big for memory shows its icon
-instead. The cards grow and shrink to fit: 30 windows still show, and with
-more than fit, or on a small screen, the grid scrolls (wheel, PgUp, PgDn).
+about every quarter second (less often when big windows make it slow); a
+window too big for memory shows its icon instead. The cards grow and shrink
+to fit: 30 windows still show, and with more than fit, or on a small
+screen, the grid scrolls (wheel, PgUp, PgDn).
   Tab           move the keyboard between the strip and the grid
                 (Shift+Tab too); Down from the strip and Up from the first
                 row do the same
