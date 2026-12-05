@@ -105,6 +105,8 @@ pub struct Screen {
     dirty: Vec<u32>,
     /// Everything changed (or `dirty` could not be allocated).
     all_dirty: bool,
+    /// Moves every time everything is marked changed (`dirty_all`): see `take_damage_row`.
+    all_seq: u32,
 }
 
 impl Screen {
@@ -124,6 +126,7 @@ impl Screen {
             track: false,
             dirty: Vec::new(),
             all_dirty: false,
+            all_seq: 0,
         }
     }
 
@@ -142,6 +145,7 @@ impl Screen {
             track: false,
             dirty: Vec::new(),
             all_dirty: false,
+            all_seq: 0,
         }
     }
 
@@ -171,7 +175,7 @@ impl Screen {
     pub fn set_rows(&mut self, rows: usize) {
         self.rows = rows.clamp(1, self.height);
         self.row = self.row.min(self.rows - 1);
-        self.all_dirty = true;
+        self.dirty_all();
     }
 
     /// Changes the size to `width` x `height` cells, of which `rows` are used. What the screen
@@ -183,7 +187,6 @@ impl Screen {
         let rows = rows.clamp(1, height);
         if width == self.width && height == self.height {
             self.set_rows(rows);
-            self.all_dirty = true;
             return true;
         }
         if !self.cells.is_empty() {
@@ -208,7 +211,7 @@ impl Screen {
         if self.track {
             self.dirty = crate::heap::try_vec(height, 0).unwrap_or_default();
         }
-        self.all_dirty = true;
+        self.dirty_all();
         true
     }
 
@@ -242,7 +245,7 @@ impl Screen {
         if self.attr == from {
             self.attr = to;
         }
-        self.all_dirty = true;
+        self.dirty_all();
     }
 
     // --- Damage, for the windowed desktop ---
@@ -251,7 +254,16 @@ impl Screen {
     pub fn set_tracking(&mut self, on: bool) {
         self.track = on;
         self.dirty = if on { crate::heap::try_vec(self.height, 0).unwrap_or_default() } else { Vec::new() };
-        self.all_dirty = on;
+        self.all_dirty = false;
+        if on {
+            self.dirty_all();
+        }
+    }
+
+    /// Everything counts as changed.
+    fn dirty_all(&mut self) {
+        self.all_dirty = true;
+        self.all_seq = self.all_seq.wrapping_add(1);
     }
 
     fn mark(&mut self, row: usize, col: usize) {
@@ -261,7 +273,7 @@ impl Screen {
                 let (start, end) = if start >= end { (col, col + 1) } else { (start.min(col), end.max(col + 1)) };
                 *span = start as u32 | (end as u32) << 16;
             }
-            None => self.all_dirty = true,
+            None => self.dirty_all(),
         }
     }
 
@@ -288,7 +300,6 @@ impl Screen {
         any
     }
 
-    /// Everything counts as changed (a pixel layer was made: it has to be drawn from the cells).
     /// Notes cells `start..end` of `row` as changed though they were not, so a pixel layer draws
     /// them again over what pixels put there.
     pub fn touch_cells(&mut self, row: usize, start: usize, end: usize) {
@@ -299,16 +310,39 @@ impl Screen {
         }
     }
 
+    /// Everything counts as changed (a pixel layer was made: it has to be drawn from the cells).
     pub fn mark_all_dirty(&mut self) {
         if self.track {
-            self.all_dirty = true;
+            self.dirty_all();
         }
     }
 
-    /// Hands the changed run of cells of `row` to the caller as (first column, end column) and
-    /// forgets it; row by row, so a pixel layer can be drawn from them in short steps. Call it
-    /// for rows in order, `0..rows`, to take all the damage.
-    pub fn take_damage_row(&mut self, row: usize) -> Option<(usize, usize)> {
+    /// True if cells of the rows in use changed since their damage was last taken.
+    pub fn has_damage(&self) -> bool {
+        self.all_dirty || self.dirty.iter().take(self.rows).any(|&span| span & 0xFFFF < span >> 16)
+    }
+
+    /// True if `row` still has changed cells in the list (`take_damage_row` cut its run short).
+    pub fn row_damaged(&self, row: usize) -> bool {
+        row < self.rows && self.dirty.get(row).is_some_and(|&span| span & 0xFFFF < span >> 16)
+    }
+
+    /// What to pass to `take_damage_row` for a pass over the rows that starts now.
+    pub fn damage_pass(&self) -> u32 {
+        self.all_seq
+    }
+
+    /// For the self-tests: as if the heap could not hold the list of changed rows.
+    #[allow(dead_code)]
+    pub fn drop_damage_list(&mut self) {
+        self.dirty = Vec::new();
+    }
+
+    /// Hands up to `max` changed cells of `row` to the caller as (first column, end column) and
+    /// forgets them; the rest of the row's run stays for the next call (`row_damaged`). A few
+    /// cells at a time, so a pixel layer can be drawn from them in short steps. Call it for rows
+    /// in order, `0..rows`, with the `damage_pass` from before the first, to take all the damage.
+    pub fn take_damage_row(&mut self, row: usize, pass: u32, max: usize) -> Option<(usize, usize)> {
         if row >= self.rows {
             return None;
         }
@@ -317,20 +351,31 @@ impl Screen {
                 // Spread "everything" over the rows, then take them one by one.
                 self.all_dirty = false;
                 for span in self.dirty.iter_mut() {
-                    *span = self.width as u32 * 0x1_0000;
+                    *span = (self.width as u32) << 16;
                 }
             } else {
-                // No list of rows (the heap was full): every row counts until the last is taken.
-                if row + 1 == self.rows {
+                // No list of rows (the heap was full): every row counts, whole. The pass that
+                // takes the last row ends "everything changed" only if nothing marked it again
+                // since the pass began: that change may be on a row the pass took already.
+                if row + 1 == self.rows && self.all_seq == pass {
                     self.all_dirty = false;
                 }
                 return Some((0, self.width));
             }
         }
         let span = self.dirty.get_mut(row)?;
-        let (start, end) = ((*span & 0xFFFF) as usize, (*span >> 16) as usize);
+        let (start, end) = ((*span & 0xFFFF) as usize, ((*span >> 16) as usize).min(self.width));
+        if start >= end {
+            *span = 0;
+            return None;
+        }
+        let cut = start.saturating_add(max.max(1));
+        if cut < end {
+            *span = cut as u32 | (end as u32) << 16;
+            return Some((start, cut));
+        }
         *span = 0;
-        (start < end).then(|| (start, end.min(self.width)))
+        Some((start, end))
     }
 
     /// The size: (columns, rows used).
@@ -509,7 +554,7 @@ impl Screen {
         }
         let end = self.rows * self.width;
         self.cells.copy_within(self.width..end, 0);
-        self.all_dirty = true;
+        self.dirty_all();
         let last = self.rows - 1;
         for col in 0..self.width {
             self.cells[last * self.width + col] = cell(b' ', self.attr);

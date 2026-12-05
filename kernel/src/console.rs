@@ -633,6 +633,8 @@ pub fn create_screen(slot: usize) -> bool {
     }
     VIEW_GEN[slot].store(0, Ordering::Release);
     console.screens[slot] = Some(screen);
+    // A new task starts with cells only (the slot's last task's layer went with its screen).
+    console.surfaces[slot] = None;
     true
 }
 
@@ -832,6 +834,8 @@ pub fn row_text(slot: usize, row: usize) -> Option<alloc::string::String> {
 /// `show` is shown. The caller (the desktop) switches the display itself
 /// (`display::set_windowed`).
 pub fn set_windowed(on: bool, new_grid: (usize, usize), show: usize) {
+    // The pixel layers go with the windows; freed after the lock.
+    let mut layers = [const { None }; MAX_TASKS];
     let mut console = CONSOLE.lock();
     console.windowed = on;
     console.new_grid = (new_grid.0.max(1), new_grid.1.max(1));
@@ -847,13 +851,12 @@ pub fn set_windowed(on: bool, new_grid: (usize, usize), show: usize) {
         let _ = console.serial.write_str("\x1b[r");
         console.show_on(show, true);
     } else {
-        // The pixel layers go with the windows.
-        for layer in console.surfaces.iter_mut() {
-            *layer = None;
-        }
+        core::mem::swap(&mut layers, &mut console.surfaces);
         console.fit_screens();
         console.show_on(show, true);
     }
+    drop(console);
+    drop(layers);
 }
 
 /// The size of screens made from now on, on the windowed desktop.
@@ -893,9 +896,14 @@ pub fn screen_size(slot: usize) -> Option<(usize, usize)> {
 }
 
 /// Hands the changed runs of cells of task `slot`'s screen to `f` (row, first column, end
-/// column) and forgets them. Returns the cursor: Some((row, column)) if it is shown.
+/// column) and forgets them. Returns the cursor: Some((row, column)) if it is shown. Takes
+/// nothing from a window with a pixel layer (it may have got one since the caller looked): the
+/// layer takes its cells (`sync_pixels`).
 pub fn take_damage(slot: usize, f: impl FnMut(usize, usize, usize)) -> Option<(usize, usize)> {
     let mut console = CONSOLE.lock();
+    if console.surfaces.get(slot).is_some_and(|s| s.is_some()) {
+        return None;
+    }
     let screen = console.current_or(slot)?;
     screen.take_damage(f);
     screen.cursor_visible().then(|| screen.position())
@@ -921,15 +929,17 @@ fn ensure_surface(slot: usize) -> bool {
     if have {
         return true;
     }
-    // Made with no lock held: it may be megabytes.
-    let Some(surface) = Surface::new(grid.0, grid.1, display::cell_px()) else { return false };
+    // Made with no lock held: it may be megabytes. (Dropped after the lock if it is not kept.)
+    let Some(surface) = Surface::new(grid.0, grid.1) else { return false };
     let mut console = CONSOLE.lock();
-    if !console.windowed || slot >= MAX_TASKS {
+    if !console.windowed || slot >= MAX_TASKS || surface.made_for != display::generation() {
+        // A mode or theme change overtook it (and `fit_surfaces` has run without it): the app
+        // asks again when it sees the new generation.
         return false;
     }
     let Some(screen) = console.current_or(slot) else { return false };
     if screen.grid() != grid {
-        // Resized meanwhile: `resize_screen` makes it again.
+        // Resized meanwhile: the app asks again when it sees the new generation.
         return false;
     }
     screen.mark_all_dirty();
@@ -937,24 +947,43 @@ fn ensure_surface(slot: usize) -> bool {
     true
 }
 
-/// Draws the cells that changed on task `slot`'s screen into its pixel layer, a row at a time (no
-/// lock is held for longer than one row).
+/// The most pixels drawn into a pixel layer in one hold of the console lock (the size of
+/// `display::blit`'s strips): a row of cells at a big scale is drawn in parts.
+const SYNC_PIXELS: usize = 128 * 1024;
+
+/// Draws the cells that changed on task `slot`'s screen into its pixel layer, in order, a part of
+/// a row at a time (no lock is held for more than `SYNC_PIXELS`).
 fn sync_slot(slot: usize) {
     let mut buf = [0u16; display::MAX_COLS];
-    let mut row = 0;
+    let (mut row, mut pass, mut first) = (0, 0, true);
     loop {
         let mut console = CONSOLE.lock();
         let Console { boot, screens, surfaces, .. } = &mut *console;
         let Some(screen) = screen_of(boot, screens, slot) else { return };
         let Some(surface) = surfaces.get_mut(slot).and_then(|s| s.as_deref_mut()) else { return };
+        if first {
+            // Most calls (one per row of pixels an app draws) find nothing: one hold, not one
+            // per row.
+            if !screen.has_damage() {
+                return;
+            }
+            pass = screen.damage_pass();
+            first = false;
+        }
         if row >= screen.rows() {
             return;
         }
-        if let Some((c0, c1)) = screen.take_damage_row(row) {
+        let (cw, ch) = surface.cell();
+        let max = (SYNC_PIXELS / (cw * ch).max(1)).clamp(1, display::MAX_COLS);
+        let took = screen.take_damage_row(row, pass, max);
+        if let Some((c0, c1)) = took {
             let n = screen.copy_cells(row, c0, &mut buf[..(c1 - c0).min(display::MAX_COLS)]);
             surface.draw_cells(row, c0, &buf[..n]);
         }
-        row += 1;
+        // The rest of a run that was cut short comes in the next hold.
+        if !(took.is_some_and(|(c0, c1)| c1 - c0 == max) && screen.row_damaged(row)) {
+            row += 1;
+        }
     }
 }
 
@@ -1000,22 +1029,31 @@ pub fn fit_surface(slot: usize) {
         let Some(screen) = console.current_or(slot) else { return };
         (screen.grid(), made)
     };
+    let generation = display::generation();
     let cell = display::cell_px();
-    if (grid.0 * cell.0, grid.1 * cell.1, display::generation()) == made {
+    if (grid.0 * cell.0, grid.1 * cell.1, generation) == made {
         return;
     }
-    let new = Surface::new(grid.0, grid.1, cell);
+    // (Dropped after the lock if it is not kept.)
+    let new = Surface::new(grid.0, grid.1);
     let old = {
         let mut console = CONSOLE.lock();
-        if !console.windowed {
+        // The layer went meanwhile (the task ended, the desktop left): a new one would outlive
+        // it, and a new task in the slot would get it.
+        if !console.windowed || console.surfaces.get(slot).is_none_or(|s| s.is_none()) {
             return;
         }
-        if let Some(screen) = console.current_or(slot) {
-            screen.mark_all_dirty();
+        match console.current_or(slot) {
+            Some(screen) if screen.grid() == grid => screen.mark_all_dirty(),
+            // Resized meanwhile: whoever did it fits the layer again.
+            _ => return,
         }
         core::mem::replace(&mut console.surfaces[slot], new.map(Box::new))
     };
     drop(old);
+    // The cells go into the new layer now, not at the next step: the window may be composed
+    // before that.
+    sync_slot(slot);
 }
 
 /// `fit_surface` for every window that has a layer.

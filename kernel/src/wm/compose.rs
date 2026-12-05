@@ -139,7 +139,7 @@ impl<'a> Target<'a> {
     /// A row of pixels with its left end at (`x`, `y`), clipped.
     pub fn put_row(&mut self, x: i32, y: i32, px: &[u32]) {
         let Some((x0, y0, x1, _)) = self.area(Rect::new(x, y, px.len() as i32, 1)) else { return };
-        let from = x0 - x as usize;
+        let from = (x0 as i32 - x) as usize;
         self.buf[y0 * self.pitch + x0..y0 * self.pitch + x1].copy_from_slice(&px[from..from + (x1 - x0)]);
     }
 
@@ -441,9 +441,10 @@ fn draw_client(t: &mut Target, win: &Window, f: &Frame, focused: bool, cells: &m
     if vis.is_empty() {
         return;
     }
-    if cells.has_pixels(win.slot) {
-        // A pixel window: the layer holds the cells and the pixels, in the order they were drawn.
-        let n = (vis.w as usize).min(prow.len());
+    // A pixel window: the layer holds the cells and the pixels, in the order they were drawn.
+    // (With no row buffer, after a failed `resize`, its cells are drawn without its pixels.)
+    if prow.len() >= vis.w as usize && cells.has_pixels(win.slot) {
+        let n = vis.w as usize;
         let x0 = (vis.x - c.x) as usize;
         for y in (vis.y - c.y)..(vis.y + vis.h - c.y) {
             let got = cells.pixels(win.slot, x0, y as usize, &mut prow[..n]);

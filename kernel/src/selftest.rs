@@ -131,6 +131,7 @@ pub fn run() {
     #[cfg(feature = "qemu-test")]
     test_only("the Files window on the disk", crate::desktop::selftest::files_disk);
     test_only("pixel layers of windows", crate::wm::selftest::surface);
+    test_only("a screen's changes row by row", crate::wm::selftest::row_damage);
     test_only("pixel windows compose cleanly", crate::wm::selftest::pixel_window);
     test_only("context menus", crate::wm::selftest::context_menus);
     test_only("the Run box", crate::wm::selftest::run_box);

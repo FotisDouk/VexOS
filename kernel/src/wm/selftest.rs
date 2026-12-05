@@ -1101,8 +1101,63 @@ pub fn surface() {
     s.put(5, 20, &[0xFF12_3456]);
     assert_eq!(s.pixel(5, 20), Some(0x12_3456));
     // a bigger layer than the renderer allows is refused
-    assert!(Surface::new(100_000, 2, (8, 16)).is_none());
-    assert!(Surface::new(0, 2, (8, 16)).is_none());
+    assert!(Surface::new(100_000, 2).is_none());
+    assert!(Surface::new(0, 2).is_none());
+}
+
+/// A screen's changed cells taken row by row for a pixel layer (`console::sync_slot`): long runs
+/// in parts, and with no list of rows (a full heap) whole rows, where a change made during a
+/// pass is kept for the next one even on a row the pass already took.
+pub fn row_damage() {
+    use crate::vga::{cell, Screen};
+    let Some(mut s) = Screen::try_new(10, 3, 0x07) else {
+        crate::println!("  (no memory for a screen: skipped)");
+        return;
+    };
+    s.set_tracking(true);
+    assert!(s.has_damage(), "a new list: everything changed");
+    let pass = s.damage_pass();
+    assert_eq!(s.take_damage_row(0, pass, 4), Some((0, 4)));
+    assert!(s.row_damaged(0), "the rest of the row stays");
+    assert_eq!((s.take_damage_row(0, pass, 4), s.take_damage_row(0, pass, 4)), (Some((4, 8)), Some((8, 10))));
+    assert!(!s.row_damaged(0));
+    assert_eq!(s.take_damage_row(0, pass, 4), None);
+    assert_eq!((s.take_damage_row(1, pass, 99), s.take_damage_row(2, pass, 0)), (Some((0, 10)), Some((0, 1))));
+    assert_eq!(s.take_damage_row(2, pass, 99), Some((1, 10)), "max 0 counts as 1");
+    assert_eq!(s.take_damage_row(3, pass, 99), None, "no row 3");
+    assert!(!s.has_damage());
+    s.write_cells_at(1, 3, &[cell(b'x', 0x07); 2]);
+    s.write_cells_at(2, 0, &[cell(b' ', 0x07)]);
+    assert!(s.has_damage() && !s.row_damaged(2), "a cell written again unchanged is no change");
+    let pass = s.damage_pass();
+    assert_eq!((s.take_damage_row(0, pass, 9), s.take_damage_row(1, pass, 9)), (None, Some((3, 5))));
+    assert!(!s.has_damage());
+
+    // No list of rows: whole rows, and a pass ends "everything changed" only if nothing changed
+    // meanwhile.
+    s.drop_damage_list();
+    s.mark_all_dirty();
+    let pass = s.damage_pass();
+    assert_eq!((s.take_damage_row(0, pass, 4), s.take_damage_row(1, pass, 4)), (Some((0, 10)), Some((0, 10))));
+    assert!(!s.row_damaged(0), "whole rows: nothing left of them");
+    s.write_cells_at(0, 0, &[cell(b'y', 0x07)]);
+    assert_eq!(s.take_damage_row(2, pass, 4), Some((0, 10)));
+    assert!(s.has_damage(), "row 0 changed after this pass took it: the next pass draws it");
+    let pass = s.damage_pass();
+    for row in 0..3 {
+        assert_eq!(s.take_damage_row(row, pass, 4), Some((0, 10)), "row {row}");
+    }
+    assert!(!s.has_damage(), "a pass with no change meanwhile ends it");
+    assert_eq!(s.take_damage_row(0, pass, 4), None);
+    // Two passes at once (the app and the manager): the first to finish ends it, the other takes
+    // nothing more.
+    s.mark_all_dirty();
+    let (a, b) = (s.damage_pass(), s.damage_pass());
+    assert_eq!(s.take_damage_row(0, a, 4), Some((0, 10)));
+    for row in 0..3 {
+        assert_eq!(s.take_damage_row(row, b, 4), Some((0, 10)));
+    }
+    assert_eq!((s.take_damage_row(1, a, 4), s.take_damage_row(2, a, 4)), (None, None));
 }
 
 /// A window with a pixel layer is composed from the layer, in place of its cells, and moving

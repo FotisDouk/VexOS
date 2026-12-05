@@ -40,17 +40,33 @@ fn join(a: Rect, b: Rect) -> Rect {
 }
 
 impl Surface {
-    /// A layer for a screen of `cols` x `rows` cells of `cell` pixels, or `None` if the heap
-    /// cannot hold it, it would be too big, or there is no font. Everything starts as changed.
-    pub fn new(cols: usize, rows: usize, cell: (usize, usize)) -> Option<Surface> {
+    /// A layer for a screen of `cols` x `rows` cells at the display's cell size and colors, or
+    /// `None` if it would be too big, there is no font, or the heap cannot hold it and still
+    /// keep `picture::fits`' reserve (the layer is a want, the rest of the system's small
+    /// allocations are needs). Everything starts as changed.
+    pub fn new(cols: usize, rows: usize) -> Option<Surface> {
+        // The generation first: whatever is read after it is at least that new, so a layer
+        // that a mode or theme change overtakes is always seen as out of date (`made_for`).
+        let made_for = display::generation();
+        let cell = display::cell_px();
         let (w, h) = (cols.checked_mul(cell.0)?, rows.checked_mul(cell.1)?);
         if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
             return None;
         }
-        let px = heap::try_vec(w.checked_mul(h)?, 0u32)?;
+        let n = w.checked_mul(h)?;
+        if !crate::picture::fits(n.checked_mul(4)?) {
+            return None;
+        }
+        // The small parts before the big one, so these never meet a heap the pixels just filled.
         let font = display::font_box()?;
         let p = Painter::new(font, (cell.0 as i32, cell.1 as i32), display::palette(), theme::current().cursor, 100);
-        Some(Surface { w, h, px, p, made_for: display::generation(), dirty: Rect::new(0, 0, w as i32, h as i32) })
+        let px = heap::try_vec(n, 0u32)?;
+        Some(Surface { w, h, px, p, made_for, dirty: Rect::new(0, 0, w as i32, h as i32) })
+    }
+
+    /// The cell size it was made for, in pixels.
+    pub fn cell(&self) -> (usize, usize) {
+        (self.p.cell.0 as usize, self.p.cell.1 as usize)
     }
 
     /// A layer made from a font and a palette given (for the self-tests, which must not depend
