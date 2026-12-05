@@ -20,6 +20,7 @@ pub mod home;
 pub mod launch;
 pub mod layout;
 pub mod selftest;
+pub mod taskmgr;
 
 use crate::console::{self, Stdout};
 use crate::input::{self, Key};

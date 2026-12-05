@@ -96,8 +96,12 @@ On the windowed desktop
                             opens the menu of the entry, the wheel and the
                             scroll bar scroll, Back and Up are buttons
   Run box (Alt+R)           click OK or Cancel; a click outside closes it
+  jobs item in the tray     opens the Task Manager (Alt+J)
+  toast above the tray      a click removes it
+  Task Manager              click chooses a task, double-click shows it,
+                            the wheel and the scroll bar scroll
 The right and middle buttons do nothing elsewhere, and the wheel does
-nothing outside paint and the Files window.
+nothing outside paint, the Files window and the Task Manager.
 
 On the text desktop
 -------------------

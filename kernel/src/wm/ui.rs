@@ -37,7 +37,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use gfx::ui::window::{self as chrome, Button as ButtonLook, Chrome};
 use gfx::ui::taskview as gtv;
-use gfx::ui::{bevel, deskicon, dialog, focus_ring, menu, startmenu, switcher, taskbar, wallpaper, Edge, Look, Scale, UiText, Weight};
+use gfx::ui::{bevel, deskicon, dialog, focus_ring, menu, startmenu, switcher, taskbar, toast, wallpaper, Edge, Look, Scale, UiText, Weight};
 use gfx::uifont::{UiFont, UI_FONT_DATA};
 use gfx::{Canvas, Font, Rect};
 use kfs::FileType;
@@ -77,6 +77,10 @@ pub enum Hit {
     CtxRow(usize),
     /// The Task View button on the taskbar.
     TaskView,
+    /// The background jobs item of the tray: it opens the Task Manager.
+    Jobs,
+    /// A toast (the first is the lowest): a click removes it.
+    Toast(usize),
     /// In the Task View: a desktop's tile (the New tile is number `desktops`), a window's card,
     /// a card's close button, the strip's arrows, and the dimmed rest.
     TvTile(usize),
@@ -215,13 +219,14 @@ pub const TERMINAL: usize = 0;
 pub const FILES: usize = 1;
 pub const EDITOR: usize = 2;
 pub const PAINT: usize = 3;
-pub const PROGRAMS: usize = 5;
-pub const DOCUMENTS: usize = 6;
-pub const PICTURES: usize = 7;
-pub const MANUAL: usize = 8;
-pub const LEAVE: usize = 10;
-pub const RESTART: usize = 11;
-pub const SHUT_DOWN: usize = 12;
+pub const TASK_MANAGER: usize = 4;
+pub const PROGRAMS: usize = 6;
+pub const DOCUMENTS: usize = 7;
+pub const PICTURES: usize = 8;
+pub const MANUAL: usize = 9;
+pub const LEAVE: usize = 11;
+pub const RESTART: usize = 12;
+pub const SHUT_DOWN: usize = 13;
 
 /// The Programs list's width and its most rows before it scrolls (u).
 const FLYOUT_W: i32 = 280;
@@ -239,6 +244,19 @@ const CLOSE: usize = 8;
 /// What a window's title shows while it is moved or sized by keys.
 pub const MOVING: &str = "Move: arrows, Enter ok, Esc cancel";
 pub const SIZING: &str = "Size: arrows, Enter ok, Esc cancel";
+
+/// How long a toast shows (ticks): about 3 s.
+const TOAST_TICKS: u64 = 300;
+
+/// A toast about a background job that ended (design section 8).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ToastItem {
+    pub title: String,
+    pub text: String,
+    pub error: bool,
+    /// The tick after which it goes.
+    pub until: u64,
+}
 
 /// The title of the desktop's own questions.
 const OWNER: &[u8] = b"VexOS";
@@ -272,6 +290,10 @@ pub struct Ui {
     tv_wall: Option<Thumb>,
     /// The desktop-switch label, or a message in the same box.
     pub label: Option<Label>,
+    /// Background jobs running, as the tray last showed them, and the toasts on show (the
+    /// oldest first: the first is the lowest).
+    pub jobs: usize,
+    pub toasts: Vec<ToastItem>,
     /// Alt+D: the window to send, until a desktop number comes.
     pub send: Option<u32>,
     /// The thumbnails on Alt+Tab's cards (by window id), made when it opens.
@@ -331,6 +353,9 @@ pub fn window_icon(win: &Window) -> gfx::ui::Icon {
     if lower.starts_with("terminal") || lower == "shell" {
         return A::TERMINAL;
     }
+    if lower == "task manager" {
+        return A::TASKS;
+    }
     if lower.starts_with("paint") || lower.ends_with("- paint") {
         return A::PAINT;
     }
@@ -372,7 +397,10 @@ impl Ui {
             ui.icons.set(crate::desktop::home::icons_for(DESKTOP_DIR, Vec::new()), Vec::new());
         } else {
             ui.icons.load();
+            // jobs that ended before this desktop started get no toast
+            drop(crate::task::take_job_toasts());
         }
+        ui.jobs = crate::task::running_jobs();
         ui
     }
 
@@ -398,6 +426,8 @@ impl Ui {
             taskview: None,
             tv_wall: None,
             label: None,
+            jobs: 0,
+            toasts: Vec::new(),
             send: None,
             switcher_thumbs: Vec::new(),
             press: (0, 0),
@@ -456,8 +486,9 @@ impl Ui {
     /// The taskbar's layout over `screen` (the desk's, or moved for drawing).
     pub fn bar_layout(&self, desk: &Desk, screen: Rect, count: usize) -> taskbar::Layout {
         let s = scale(desk);
-        let clock_w = taskbar::clock_width(&self.text(s, None), s, &self.clock_lines());
-        taskbar::Layout::new(screen, s, count, self.bar_first, true, clock_w)
+        let text = self.text(s, None);
+        let clock_w = taskbar::clock_width(&text, s, &self.clock_lines());
+        taskbar::Layout::with_tray(screen, s, count, self.bar_first, true, clock_w, taskbar::jobs_width(&text, s))
     }
 
     pub fn start_rect(&self, desk: &Desk) -> Rect {
@@ -722,6 +753,14 @@ impl Ui {
             c.rect_outline(mv(r), s.px(1), look.window_border);
             text.draw_centered(c, Weight::Regular, mv(r), label.text.as_bytes(), look.switcher.fg);
         }
+        if !self.toasts.is_empty() && !desk.full_screen_on_top() {
+            let work = mv(m.work());
+            let icon = icons::file_art(FileType::Exe);
+            for (i, t) in self.toasts.iter().enumerate() {
+                let toast = toast::Toast { title: t.title.as_bytes(), text: t.text.as_bytes(), icon, error: t.error };
+                toast::draw(c, look, &text, s, toast::rect(work, s, i), &toast);
+            }
+        }
         if let Some(q) = &self.question {
             gfx::ui::darken_rect(c, look, mv(m.screen), 112);
             let d = self.dialog(desk);
@@ -865,6 +904,7 @@ impl Ui {
             start_hover: self.hover == Some(Over::Ui(Hit::Start)),
             start_focus: false,
             clock: &clock,
+            jobs: Some(self.jobs),
         };
         let l = self.bar_layout(desk, desk.m.screen.translate(-ox, -oy), entries.len());
         taskbar::draw(c, &self.look, text, s, &l, &bar);
@@ -945,6 +985,11 @@ impl Ui {
                 return Some(self.tv_hit(desk, tv, x, y));
             }
         }
+        if !desk.full_screen_on_top() {
+            if let Some(i) = toast::at_point(m.work(), s, self.toasts.len(), x, y) {
+                return Some(Hit::Toast(i));
+            }
+        }
         if !desk.full_screen_on_top() && Self::bar(m).contains(x, y) {
             let ids = Self::bar_ids(desk);
             let l = self.bar_layout(desk, m.screen, ids.len());
@@ -954,6 +999,8 @@ impl Ui {
                 Hit::TaskView
             } else if l.sliver.contains(x, y) {
                 Hit::ShowDesktop
+            } else if l.jobs.contains(x, y) {
+                Hit::Jobs
             } else if l.well.contains(x, y) {
                 Hit::Clock
             } else if l.back.is_some_and(|r| r.contains(x, y)) {
@@ -987,6 +1034,11 @@ impl Ui {
             (Hit::Button(id), Left) => Action::Taskbar(id),
             (Hit::Button(id), Middle) => Action::Close(id),
             (Hit::TaskView, Left) => Action::Command(Command::TaskView),
+            (Hit::Jobs, Left) => Action::Command(Command::TaskManager),
+            (Hit::Toast(i), Left | Middle | Right) => {
+                self.remove_toast(desk, i);
+                Action::None
+            }
             (Hit::TvCard(i), Left) => self.tv_click_card(desk, i),
             (Hit::TvCard(i), Middle) | (Hit::TvClose(i), Left) => {
                 if let Some(id) = desk.ids_on(self.taskview.as_ref().map_or(0, |t| t.desk)).get(i).copied() {
@@ -1856,6 +1908,7 @@ impl Ui {
             FILES => open(Launch::Files(String::from("/"))),
             EDITOR => open(Launch::TextEditor(None)),
             PAINT => open(Launch::Paint(None)),
+            TASK_MANAGER => open(Launch::TaskManager),
             DOCUMENTS => open(Launch::Files(String::from(DESKTOP_DIR))),
             PICTURES => open(Launch::Files(String::from("/pictures"))),
             MANUAL => open(Launch::TextEditor(Some(String::from("/docs/index.txt")))),
@@ -1975,6 +2028,7 @@ impl Ui {
         if self.label.as_ref().is_some_and(|l| crate::pit::ticks() >= l.until) {
             self.clear_label(desk);
         }
+        self.follow_jobs(desk);
         if self.send.is_some_and(|id| desk.get(id).is_none()) {
             self.end_send(desk);
         }
@@ -1989,6 +2043,59 @@ impl Ui {
         }
         if self.icons.drag.is_none() && self.icons.selected >= self.icons.list.len() {
             self.icons.selected = 0;
+        }
+    }
+
+    /// The tray's job count, and the toasts: new ones for jobs that ended, gone when their time
+    /// is up. Every change damages what it covers.
+    fn follow_jobs(&mut self, desk: &mut Desk) {
+        let jobs = crate::task::running_jobs();
+        if jobs != self.jobs {
+            self.jobs = jobs;
+            // the count's width may move the buttons too
+            desk.damage(Self::bar(&desk.m));
+        }
+        let now = crate::pit::ticks();
+        let before = self.toasts_bounds(desk);
+        let count = self.toasts.len();
+        self.toasts.retain(|t| now < t.until);
+        if self.toasts.len() != count {
+            desk.damage(before);
+        }
+        for f in crate::task::take_job_toasts() {
+            self.add_toast(
+                desk,
+                ToastItem {
+                    title: String::from(f.name()),
+                    text: crate::job::toast_text(&f),
+                    error: crate::job::toast_is_error(&f),
+                    until: now + TOAST_TICKS,
+                },
+            );
+        }
+    }
+
+    /// Shows a toast above the others (the oldest of three goes), and damages what it covers.
+    pub fn add_toast(&mut self, desk: &mut Desk, item: ToastItem) {
+        let before = self.toasts_bounds(desk);
+        if self.toasts.len() == toast::MAX {
+            self.toasts.remove(0);
+        }
+        self.toasts.push(item);
+        desk.damage(before);
+        desk.damage(self.toasts_bounds(desk));
+    }
+
+    /// What the toasts on show (and their shadows) cover.
+    fn toasts_bounds(&self, desk: &Desk) -> Rect {
+        toast::bounds(desk.m.work(), scale(desk), self.toasts.len())
+    }
+
+    fn remove_toast(&mut self, desk: &mut Desk, i: usize) {
+        if i < self.toasts.len() {
+            let before = self.toasts_bounds(desk);
+            self.toasts.remove(i);
+            desk.damage(before);
         }
     }
 

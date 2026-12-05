@@ -19,6 +19,7 @@ pub mod startmenu;
 pub mod switcher;
 pub mod taskbar;
 pub mod taskview;
+pub mod toast;
 pub mod text;
 pub mod wallpaper;
 pub mod window;

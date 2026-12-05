@@ -32,6 +32,8 @@ pub enum Launch {
     TextEditor(Option<String>),
     /// Paint on this picture, or on a blank canvas (`None`).
     Paint(Option<String>),
+    /// The Task Manager (one only: a second request shows the first).
+    TaskManager,
     /// A file opened the way `start` opens it: programs and scripts run (in the file's folder)
     /// in a terminal-style window whose output stays until a key, pictures open in the viewer,
     /// other files in an editor, folders in a Files window.
@@ -57,6 +59,7 @@ pub fn launch(what: Launch) -> Result<usize, CmdError> {
             let cwd = file.as_deref().map_or(String::from(DESKTOP_DIR), folder_of);
             open_paint(file.as_deref(), &cwd)
         }
+        Launch::TaskManager => open_task_manager(),
         Launch::Open(path) => open(&path, &[], &folder_of(&path), false),
     }
 }
@@ -117,4 +120,17 @@ pub fn open_files(folder: &str) -> Result<usize, CmdError> {
 pub fn edit_as_hex(path: &str) -> Result<usize, CmdError> {
     let editor = crate::hexedit::HexEditor::open(path).map_err(|e| CmdError::Message(format!("{path}: {e}")))?;
     spawn_window(file_name(path), move || editor.run())
+}
+
+/// Opens the Task Manager (`taskmgr.rs`), or shows the one that is open. Only on the windowed
+/// desktop.
+pub fn open_task_manager() -> Result<usize, CmdError> {
+    if !super::is_windowed() {
+        return Err(CmdError::Message(String::from("the Task Manager needs the windowed desktop (use 'tasks' and 'jobs' here)")));
+    }
+    if let Some(t) = task::list().into_iter().find(|t| t.kind == task::Kind::Window && t.name == super::taskmgr::TITLE) {
+        crate::wm::request(crate::wm::Request::Show(t.slot, None));
+        return Ok(t.slot);
+    }
+    spawn_sized(super::taskmgr::TITLE, Some(super::taskmgr::GRID), super::taskmgr::run)
 }

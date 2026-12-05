@@ -178,6 +178,11 @@ const FINISHED_LEN: usize = MAX_TASKS;
 
 /// Ended tasks, oldest first. Only touched in normal context (`reap` and the collectors).
 static FINISHED: SpinLock<Vec<Finished>> = SpinLock::new(Vec::new());
+/// How many ended jobs wait for the desktop to toast them.
+const TOASTS: usize = 8;
+/// Jobs that ended and that the desktop has not shown a toast for, oldest first (a copy of the
+/// `Finished` record: the shell's report takes the record itself).
+static TOAST_QUEUE: SpinLock<[Option<Finished>; TOASTS]> = SpinLock::new([None; TOASTS]);
 
 /// The running task's slot. `program.rs` reads it from assembly.
 pub static CURRENT: AtomicUsize = AtomicUsize::new(BOOT);
@@ -634,6 +639,16 @@ pub fn set_exit_if_done(exit: Exit) {
 }
 
 fn record_finished(finished: Finished) {
+    if finished.job {
+        let mut queue = TOAST_QUEUE.lock();
+        match queue.iter().position(Option::is_none) {
+            Some(free) => queue[free] = Some(finished),
+            None => {
+                queue.rotate_left(1);
+                queue[TOASTS - 1] = Some(finished);
+            }
+        }
+    }
     let mut table = FINISHED.lock();
     if table.len() >= FINISHED_LEN {
         // The oldest window task's record goes first (nobody collects those on the desktop): a
@@ -659,6 +674,17 @@ pub fn take_finished(parent: u32) -> Vec<Finished> {
         }
     });
     drop(table);
+    taken
+}
+
+/// Takes the background jobs that ended since the last call (at most the last 8), oldest first:
+/// what the windowed desktop shows toasts for. Without a desktop nobody asks, so the oldest are
+/// dropped; the desktop empties it when it starts.
+pub fn take_job_toasts() -> Vec<Finished> {
+    reap();
+    let mut queue = TOAST_QUEUE.lock();
+    let taken: Vec<Finished> = queue.iter().flatten().copied().collect();
+    *queue = [None; TOASTS];
     taken
 }
 

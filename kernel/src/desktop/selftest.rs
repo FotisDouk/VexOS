@@ -596,3 +596,141 @@ pub fn files_disk() {
     assert!(!exists("/ftest3") && !exists("/ftest3/ftest2"));
     assert!(!f.entries.iter().any(|e| e.name == "ftest3"));
 }
+
+/// The Task Manager's table: columns that go when narrow, keys, the questions, the mouse, the
+/// text of its rows and what `sample` lists.
+pub fn task_manager() {
+    use super::taskmgr::{self, Act, Manager, Row, Sampler, Summary};
+    let row = |id: u32, name: &str, background: bool, protected: bool| Row {
+        id,
+        slot: id as usize + 1,
+        name: String::from(name),
+        background,
+        state: String::from("waiting"),
+        desk: (!background).then_some(1),
+        cpu: 12,
+        memory: if background { String::from("16 MiB") } else { String::from("-") },
+        ticks: 7 * 3600 * 100 + 5,
+        protected,
+    };
+    let summary = Summary { free_mib: 41, total_mib: 512, uptime_secs: 2 * 3600 + 14 * 60 + 33, tasks: 3, background: 1 };
+    assert_eq!(taskmgr::summary_line(&summary), "RAM 41 of 512 MiB free   up 2:14:33   3 tasks (1 background)");
+    assert_eq!(taskmgr::summary_line(&Summary { tasks: 1, background: 0, ..summary }), "RAM 41 of 512 MiB free   up 2:14:33   1 task (0 background)");
+    assert_eq!(taskmgr::run_time(61 * 100), "0:01:01");
+
+    // columns: all of them at 80, then Run time, Memory, CPU and Desk go, Name stays 12 wide
+    let widths = |cols: usize| {
+        let (name_end, at) = taskmgr::columns(cols);
+        assert!(name_end >= 6 + 12 || cols <= 50, "{cols}: the name has room");
+        (at.iter().filter(|c| c.is_some()).count(), name_end)
+    };
+    assert_eq!(widths(80).0, 6);
+    assert_eq!(widths(70).0, 5, "Run time went");
+    assert_eq!(widths(60).0, 4, "and Memory");
+    assert_eq!(widths(50).0, 2, "and CPU and Desk");
+    assert_eq!(widths(40).0, 2);
+    let (_, at) = taskmgr::columns(80);
+    assert_eq!(at[5], Some((68, 10)), "Run time ends a cell before the scroll column");
+
+    let mut m = Manager::new();
+    m.set_size(80, 20);
+    m.set_rows(alloc::vec![row(0, "shell", false, true), row(2, "clock", true, false), row(3, "Terminal", false, false)], summary);
+    let key = |m: &mut Manager, k: Key| m.handle(k);
+    assert_eq!(key(&mut m, Key::Enter), Act::Show(0));
+    key(&mut m, Key::Down);
+    assert_eq!(key(&mut m, Key::Char(b's')), Act::Show(2));
+    assert_eq!(key(&mut m, Key::Char(b'r')), Act::Refresh);
+    // Delete asks, anything but y goes back; y ends it
+    assert_eq!(key(&mut m, Key::Delete), Act::None);
+    assert_eq!(m.bottom(), "End task 2? (y/n)");
+    assert_eq!(key(&mut m, Key::Char(b'n')), Act::None);
+    assert!(m.prompt.is_none() && m.bottom().starts_with("Enter show"));
+    key(&mut m, Key::Char(b'k'));
+    assert_eq!(key(&mut m, Key::Enter), Act::None, "Enter is not a yes");
+    key(&mut m, Key::Char(b'k'));
+    assert_eq!(key(&mut m, Key::Char(b'y')), Act::End(2, false));
+    key(&mut m, Key::Char(b'f'));
+    assert_eq!(m.bottom(), "End task 2 at once? (y/n)");
+    assert_eq!(key(&mut m, Key::Char(b'Y')), Act::End(2, true));
+    // the desktop's own task cannot be ended, and says so
+    key(&mut m, Key::Home);
+    key(&mut m, Key::Delete);
+    assert!(m.prompt.is_none() && m.bottom().contains("task 0 is the desktop"), "{}", m.bottom());
+    key(&mut m, Key::Down);
+    assert!(m.bottom().starts_with("Enter show"), "the next key clears the message");
+    assert_eq!((key(&mut m, Key::Ctrl(b'q')), key(&mut m, Key::Close)), (Act::Close, Act::Close));
+    // a new table keeps the chosen task, and drops a question about one that went
+    key(&mut m, Key::End);
+    key(&mut m, Key::Delete);
+    assert_eq!(m.selected().map(|r| r.id), Some(3));
+    m.set_rows(alloc::vec![row(0, "shell", false, true), row(3, "Terminal", false, false)], summary);
+    assert_eq!((m.selected().map(|r| r.id), m.prompt.is_some()), (Some(3), true));
+    m.set_rows(alloc::vec![row(0, "shell", false, true)], summary);
+    assert!(m.prompt.is_none() && m.message == "that task has ended" && m.selected().map(|r| r.id) == Some(0));
+
+    // many tasks scroll: the keys keep the chosen one on the screen, the track and wheel work
+    let many: Vec<Row> = (0..40).map(|i| row(i, "task", false, i == 0)).collect();
+    let mut m = Manager::new();
+    m.set_size(80, 20);
+    m.set_rows(many, summary);
+    assert_eq!(m.visible(), 17);
+    key(&mut m, Key::End);
+    assert_eq!((m.sel, m.top), (39, 23));
+    key(&mut m, Key::PageUp);
+    assert_eq!(m.sel, 23);
+    let click = |m: &mut Manager, row: usize, col: usize, now: u64| {
+        let event = mouse::Event { action: mouse::Action::Down(Button::Left), x: (col * 8 + 3) as u16, y: (row * 16 + 5) as u16, dx: 0, dy: 0, buttons: 1 };
+        m.mouse(event, (8, 16), now)
+    };
+    let top = m.top;
+    assert_eq!(click(&mut m, 2 + 3, 10, 100), Act::None);
+    assert_eq!(m.sel, top + 3, "a click chooses the row");
+    assert_eq!(click(&mut m, 2 + 3, 10, 110), Act::Show(m.rows[top + 3].id), "a double click shows it");
+    assert_eq!(click(&mut m, 2, 79, 500), Act::None);
+    assert_eq!(m.top, top - 1, "the arrow in the scroll column scrolls");
+    m.mouse(mouse::Event { action: mouse::Action::Wheel(-1), x: 40, y: 100, dx: 0, dy: 0, buttons: 0 }, (8, 16), 600);
+    assert_eq!(m.top, top - 4, "the wheel scrolls three rows");
+
+    // the text of the rows: every row is as wide as the window, the scroll column is last
+    let looks = Looks { bar: 0x70, content: 0x07, selected: 0x4F, dim: 0x78 };
+    let mut m = Manager::new();
+    m.set_size(80, 20);
+    m.set_rows(alloc::vec![row(0, "shell", false, true), row(12, "a-background-program-with-a-very-long-name-indeed", true, false)], summary);
+    let text = |m: &Manager, r: usize| -> String { m.cells(r, &looks).iter().map(|&c| (c & 0xFF) as u8 as char).collect() };
+    assert!((0..20).all(|r| m.cells(r, &looks).len() == 80));
+    assert!(text(&m, 0).starts_with(" RAM 41 of 512 MiB free"));
+    let header = text(&m, 1);
+    for word in ["ID", "Name", "Kind", "State", "Desk", "CPU", "Memory", "Run time"] {
+        assert!(header.contains(word), "{header:?} has {word}");
+    }
+    let first = text(&m, 2);
+    assert!(first.contains("shell") && first.contains("window") && first.contains("waiting") && first.contains(" 12%") && first.contains("7:00:00"), "{first:?}");
+    let second = text(&m, 3);
+    assert!(second.contains("   12 a-backgroun...") && second.contains("background") && second.contains("16 MiB"), "{second:?}");
+    assert_eq!(m.cells(2, &looks)[0] & 0xFF00, 0x4F00, "the chosen row is drawn selected");
+    assert_eq!(m.cells(3, &looks)[0] & 0xFF00, 0x0700);
+    assert_eq!((m.cells(2, &looks)[79] & 0xFF) as u8, 0x1E, "the scroll column starts with its up arrow");
+    assert!(text(&m, 19).starts_with(" Enter show  Del end task"));
+
+    // what `sample` lists: the tasks that exist, no ended one, jobs as background, this task not
+    // endable; a job that ended is gone from the next table
+    let mut sampler = Sampler::default();
+    let (id, slot) = {
+        let (slot, id) = crate::task::spawn_job("selftest listed", None, || crate::pit::sleep_ms(300)).expect("a job");
+        (id, slot)
+    };
+    let (rows, sum) = taskmgr::sample(&mut sampler);
+    let mine = rows.iter().find(|r| r.id == id).expect("the job is listed");
+    assert!(mine.background && !mine.protected && mine.slot == slot && mine.name == "selftest listed");
+    let boot = rows.iter().find(|r| r.slot == crate::task::BOOT).expect("the boot task");
+    assert!(boot.protected && !boot.background);
+    assert_eq!(sum.tasks, rows.len());
+    assert_eq!(sum.background, rows.iter().filter(|r| r.background).count());
+    assert!(sum.total_mib > 0 && sum.free_mib <= sum.total_mib);
+    crate::selftest::wait_for("the job to end", || crate::task::slot_of(id).is_none());
+    let (rows, _) = taskmgr::sample(&mut sampler);
+    assert!(!rows.iter().any(|r| r.id == id), "an ended task is not shown");
+    drop(crate::task::take_finished_jobs(crate::task::id_of(crate::task::BOOT)));
+    crate::console::forget_outputs();
+    drop(crate::task::take_job_toasts());
+}

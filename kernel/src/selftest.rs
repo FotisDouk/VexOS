@@ -69,6 +69,7 @@ pub fn run() {
     every_boot("ACPI power-off info", acpi_power_info);
     test_only("editor keys", editor_keys);
     test_only("untitled editor and Save as", crate::desktop::selftest::untitled_editor);
+    test_only("the Task Manager", crate::desktop::selftest::task_manager);
     #[cfg(feature = "qemu-test")]
     test_only("editor Save as writes", crate::desktop::selftest::editor_save_as);
     test_only("hex editor keys", hex_editor_keys);
@@ -162,7 +163,7 @@ pub fn run() {
 }
 
 /// Sleeps in 10 ms steps until `done` is true; panics after about 2 seconds.
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn wait_for(what: &str, done: impl Fn() -> bool) {
     for _ in 0..200 {
         if done() {
             return;
@@ -1652,6 +1653,7 @@ fn background_jobs() {
     assert_eq!(KEY.load(Ordering::Relaxed), b'k' as u64);
     let jobs = run("jobs").expect("jobs");
     assert!(jobs.contains(&alloc::format!("{id:>4}  done")), "an ended job is listed until reported: {jobs}");
+    assert_eq!(jobs.lines().filter(|l| l.starts_with(&alloc::format!("  {id:>4}  "))).count(), 1, "listed once: {jobs}");
     assert_eq!(run(&alloc::format!("jobs -o {id}")), Ok(String::from("waiting for a key\ngot one\n")), "its output stays");
     assert!(run(&alloc::format!("fg {id}")).unwrap_err().contains("has ended"));
     assert_eq!(reported(), [alloc::format!("[task {id}] selftest keys finished (exit code 0)")]);
@@ -1679,6 +1681,35 @@ fn background_jobs() {
             alloc::format!("[task {id}] selftest bad path failed ('jobs -o {id}' shows why)")
         ]
     );
+    // Jobs started back to back (some ending at once, some waiting) each keep exactly their own
+    // output, and are listed once.
+    let mut many = Vec::new();
+    for n in 0..6u32 {
+        let (_, id) = task::spawn_job("selftest many", None, move || {
+            println!("job number {n}");
+            if n % 2 == 0 {
+                pit::sleep_ms(300);
+                println!("and again {n}");
+            }
+        })
+        .expect("a job");
+        many.push((n, id));
+    }
+    for &(n, id) in &many {
+        wait_for("a job's first line", || {
+            console::output_since(id, 0, &mut Vec::with_capacity(64)).is_some_and(|total| total > 0)
+        });
+        let listed = run("jobs").expect("jobs");
+        assert!(listed.lines().filter(|l| l.starts_with(&alloc::format!("  {id:>4}  "))).count() <= 1, "listed once: {listed}");
+        let own = run(&alloc::format!("jobs -o {id}")).expect("jobs -o");
+        assert!(own.starts_with(&alloc::format!("job number {n}\n")), "job {id} kept {own:?}");
+    }
+    for &(n, id) in &many {
+        ended(id);
+        let want = if n % 2 == 0 { alloc::format!("job number {n}\nand again {n}\n") } else { alloc::format!("job number {n}\n") };
+        assert_eq!(run(&alloc::format!("jobs -o {id}")), Ok(want), "job {id}");
+    }
+    assert_eq!(reported().len(), many.len());
     if !program_ram() {
         run("jobs -c").expect("jobs -c");
         return;
@@ -1718,8 +1749,11 @@ fn background_jobs() {
     assert_eq!((clocks.len(), paging::free_slots()), (free, 0), "every free slot took a clock");
     assert_eq!(task::running_jobs(), clocks.len(), "the refused one left no task");
     let first = clocks[0];
-    wait_for("the clock to tick", || {
-        console::output_since(first, 0, &mut Vec::with_capacity(256)).is_some_and(|n| n > 0)
+    // (a clock prints its line in pieces: ask to stop only after the whole first line is there)
+    wait_for("the clock to show its first line", || {
+        let mut text = Vec::with_capacity(256);
+        console::output_since(first, 0, &mut text).is_some() && text.ends_with(b" times (Ctrl-C stops)
+")
     });
     let jobs = run("jobs").expect("jobs");
     assert_eq!(jobs.lines().filter(|l| l.contains("slot ") && l.ends_with(" clock")).count(), clocks.len(), "jobs: {jobs}");

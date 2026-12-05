@@ -465,6 +465,11 @@ pub fn controls() {
     assert_eq!((b.x, b.y, b.h), (124, 732, 32), "the first window button at x=124, after the Task View button");
     assert_eq!(ui.hit(&desk, b.x + 5, b.y + 5), Some(Hit::Button(id)));
     assert_eq!(ui.hit(&desk, 1020, 740), Some(Hit::ShowDesktop));
+    // the tray: the jobs item (a click opens the Task Manager), then the clock
+    assert!(!l.jobs.is_empty() && l.jobs.right() <= l.clock.x as i64 && l.jobs.x >= l.well.x);
+    assert_eq!(ui.hit(&desk, l.jobs.x + 2, l.jobs.y + 5), Some(Hit::Jobs));
+    assert_eq!(ui.hit(&desk, l.clock.x + 2, l.clock.y + 5), Some(Hit::Clock));
+    assert_eq!(ui.click(&mut desk, Hit::Jobs, crate::mouse::Button::Left), ui::Action::Command(Command::TaskManager));
     assert_eq!(ui.hit(&desk, 150, 480), Some(Hit::Icon(4)), "the icon in cell (1, 4), below the window");
     assert_eq!(ui.hit(&desk, 113, 480), None, "the cell's margin is wallpaper");
     let f = desk.get(id).unwrap().frame(&m);
@@ -498,12 +503,14 @@ pub fn controls() {
     assert!(ui.modal());
     let st = ui.start_rect(&desk);
     assert_eq!((st.x, st.w, st.y + st.h), (0, 320, 728), "anchored on the taskbar's top");
-    assert_eq!(st.h, 332, "the M1 menu is 332 u tall");
+    assert_eq!(st.h, 360, "the menu is 360 u tall with the Task Manager row");
     assert_eq!(ui.start.unwrap().focused, Some(ui::TERMINAL));
     assert!(matches!(ui.hit(&desk, 100, st.y + 10), Some(Hit::StartRow(ui::TERMINAL))));
     assert_eq!(ui.hit(&desk, 900, 100), Some(Hit::Away));
     ui.key(&mut desk, Key::Char(b't'));
     assert_eq!(ui.start.unwrap().focused, Some(ui::EDITOR), "T: the next entry starting with t");
+    ui.key(&mut desk, Key::Char(b't'));
+    assert_eq!(ui.start.unwrap().focused, Some(ui::TASK_MANAGER), "the Task Manager row follows Paint");
     ui.key(&mut desk, Key::End);
     assert_eq!(ui.start.unwrap().focused, Some(ui::SHUT_DOWN));
     ui.key(&mut desk, Key::Down);
@@ -522,6 +529,40 @@ pub fn controls() {
     assert!(ui.start.unwrap().flyout.is_none());
     assert_eq!(ui.key(&mut desk, Key::Alt(b'\t')), None, "a desktop key closes it and goes on");
     assert!(ui.start.is_none() && !ui.modal());
+
+    // Toasts: they stack upward from the tray, a click removes one, time takes the rest, and a
+    // job that ends makes one (name, how it ended).
+    {
+        use gfx::ui::{toast, Scale};
+        drop(crate::task::take_job_toasts());
+        ui.toasts.clear();
+        let item = |n: &str, until| ui::ToastItem { title: alloc::string::String::from(n), text: alloc::string::String::from("finished (exit code 0)"), error: false, until };
+        let work = desk.m.work();
+        ui.add_toast(&mut desk, item("one", u64::MAX));
+        ui.add_toast(&mut desk, item("two", 0));
+        let r = toast::rect(work, Scale::NORMAL, 1);
+        assert_eq!(ui.hit(&desk, r.x + 10, r.y + 10), Some(Hit::Toast(1)));
+        ui.tick(&mut desk);
+        assert_eq!(ui.toasts.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["one"], "a toast whose time is up goes at the next step");
+        assert_eq!(ui.toasts[0].title, "one");
+        assert_eq!(ui.click(&mut desk, Hit::Toast(0), crate::mouse::Button::Left), ui::Action::None);
+        assert!(ui.toasts.is_empty(), "a click removes it");
+        for n in 0..5 {
+            ui.add_toast(&mut desk, item(&alloc::format!("t{n}"), u64::MAX));
+        }
+        assert_eq!(ui.toasts.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["t2", "t3", "t4"], "three at most");
+        ui.toasts.clear();
+        let (_, id) = crate::task::spawn_job("selftest toast", None, || crate::println!("bye")).expect("a job");
+        crate::selftest::wait_for("the job to end", || crate::task::slot_of(id).is_none());
+        ui.tick(&mut desk);
+        assert_eq!(ui.toasts.len(), 1);
+        assert_eq!((ui.toasts[0].title.as_str(), ui.toasts[0].text.as_str(), ui.toasts[0].error), ("selftest toast", "finished (exit code 0)", false));
+        ui.toasts.clear();
+        drop(crate::task::take_finished_jobs(crate::task::id_of(crate::task::BOOT)));
+        crate::console::forget_outputs();
+        ui.tick(&mut desk);
+        assert_eq!(ui.jobs, crate::task::running_jobs());
+    }
 
     // The window menu, moving and sizing by keys.
     let before = desk.get(id).unwrap().normal;
@@ -692,6 +733,7 @@ pub fn wallpaper() {
 /// by keys, the snap outline, the cards, the question) composes with no leftovers: after each
 /// change the picture equals one composed from scratch.
 pub fn controls_compose() {
+    use super::ui;
     let (w, h) = (800usize, 600usize);
     let m = Metrics::new(w as i32, h as i32, 100);
     let mut ui = Ui::fixed();
@@ -710,7 +752,7 @@ pub fn controls_compose() {
     let mut out = |_: &[u32], _: usize, _: (usize, usize, usize, usize)| true;
     assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
     type Step = fn(&mut Ui, &mut Desk, u32, u32);
-    let steps: [Step; 14] = [
+    let steps: [Step; 18] = [
         |u, d, _, _| u.toggle_start(d, true),
         |u, d, _, _| {
             u.key(d, Key::Down);
@@ -736,6 +778,24 @@ pub fn controls_compose() {
         |_, d, _, b| d.set_place(b, Placement::Right),
         |u, d, _, _| u.ask(d, alloc::string::String::from("Shut down the computer? (y/n)")),
         |u, d, _, _| u.unask(d),
+        |u, d, _, _| {
+            let item = |n: &str, error| ui::ToastItem { title: alloc::string::String::from(n), text: alloc::string::String::from("finished (exit code 0)"), error, until: u64::MAX };
+            u.add_toast(d, item("clock", false));
+            u.add_toast(d, item("hello", true));
+        },
+        |u, d, _, _| {
+            u.jobs = 3;
+            d.damage(Ui::bar(&d.m));
+        },
+        |u, d, _, _| {
+            let item = ui::ToastItem { title: alloc::string::String::from("a-very-long-program-name-that-gets-cut"), text: alloc::string::String::from("crashed: #UD invalid opcode"), error: true, until: u64::MAX };
+            u.add_toast(d, item.clone());
+            u.add_toast(d, item.clone());
+            u.add_toast(d, item);
+        },
+        |u, d, _, _| {
+            u.click(d, ui::Hit::Toast(1), crate::mouse::Button::Left);
+        },
     ];
     for (i, step) in steps.iter().enumerate() {
         step(&mut ui, &mut desk, a, b);

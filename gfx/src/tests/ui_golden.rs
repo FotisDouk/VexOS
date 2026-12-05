@@ -70,7 +70,7 @@ fn scene(preset: Preset, s: Scale, w: usize, h: usize, bios: Font) -> Bitmap {
         Entry { title: b"Paint", icon: Icon::PAINT, state: State::Normal, hover: true, pressed: false },
         Entry { title: b"Task Manager", icon: Icon::TASKS, state: State::Normal, hover: false, pressed: false },
     ];
-    let b = taskbar::Bar { entries: &entries, start_open: true, start_hover: false, start_focus: false, clock: &clock };
+    let b = taskbar::Bar { entries: &entries, start_open: true, start_hover: false, start_focus: false, clock: &clock, jobs: None };
     taskbar::draw(&mut bmp.canvas(), &look, &text, s, &bar, &b);
     bmp
 }
@@ -98,5 +98,5 @@ fn golden_desktops() {
     assert_eq!((got, at_150), (GOLDEN.to_vec(), GOLDEN_150), "a chrome pixel moved; look at GFX_SHOTS before updating");
 }
 
-const GOLDEN: [u32; 6] = [0x5C320AD7, 0x803B158C, 0x7D5FAAA8, 0x2D62A169, 0x887B0B03, 0x86BA2CE3];
-const GOLDEN_150: u32 = 0x5554A117;
+const GOLDEN: [u32; 6] = [0xAD096B07, 0x25ACD07B, 0xF1847B13, 0x4E726C73, 0xEBD62716, 0x4E45C9ED];
+const GOLDEN_150: u32 = 0xD17A2F87;

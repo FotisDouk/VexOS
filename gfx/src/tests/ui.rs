@@ -428,10 +428,10 @@ fn clock_width_is_at_least_80_u() {
 #[test]
 fn start_menu_measures_and_keys() {
     let rows = &startmenu::M1_ROWS;
-    assert_eq!(startmenu::full_height(rows), 332);
+    assert_eq!(startmenu::full_height(rows), 360);
     let work = r(0, 0, 1024, 728);
-    assert_eq!(startmenu::rect(work, Scale::NORMAL, rows), r(0, 728 - 332, 320, 332));
-    assert_eq!(startmenu::rect(r(0, 0, 2048, 1456), Scale::new(200), rows), r(0, 1456 - 664, 640, 664));
+    assert_eq!(startmenu::rect(work, Scale::NORMAL, rows), r(0, 728 - 360, 320, 360));
+    assert_eq!(startmenu::rect(r(0, 0, 2048, 1456), Scale::new(200), rows), r(0, 1456 - 720, 640, 720));
     // 400x300 u: the work area is 260 u tall, the menu 252 and cut
     let small = r(0, 0, 400, 260);
     let m = startmenu::rect(small, Scale::NORMAL, rows);
@@ -440,31 +440,32 @@ fn start_menu_measures_and_keys() {
     let m = startmenu::rect(work, Scale::NORMAL, rows);
     assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4), Some(0));
     assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 3), None);
-    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 4 + 4), None, "a separator");
-    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 4 + 8), Some(5));
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 5 + 4), None, "a separator");
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 5 + 8), Some(6));
     // keys
     use Nav::*;
     let nav = |f, k| startmenu::navigate(rows, f, k);
     assert_eq!(nav(None, Down), Some(0));
-    assert_eq!(nav(None, Up), Some(12));
-    assert_eq!(nav(Some(3), Down), Some(5), "over the separator");
-    assert_eq!(nav(Some(12), Down), Some(0), "wraps");
-    assert_eq!(nav(Some(0), Up), Some(12));
-    assert_eq!((nav(Some(6), Home), nav(Some(6), End)), (Some(0), Some(12)));
+    assert_eq!(nav(None, Up), Some(13));
+    assert_eq!(nav(Some(4), Down), Some(6), "over the separator");
+    assert_eq!(nav(Some(13), Down), Some(0), "wraps");
+    assert_eq!(nav(Some(0), Up), Some(13));
+    assert_eq!((nav(Some(6), Home), nav(Some(6), End)), (Some(0), Some(13)));
     assert_eq!(nav(None, Letter(b't')), Some(0));
     assert_eq!(nav(Some(0), Letter(b'T')), Some(2));
-    assert_eq!(nav(Some(2), Letter(b't')), Some(0));
+    assert_eq!(nav(Some(2), Letter(b't')), Some(4));
+    assert_eq!(nav(Some(4), Letter(b't')), Some(0));
     assert_eq!(nav(Some(2), Letter(b'z')), Some(2));
-    assert_eq!(nav(Some(2), Letter(b's')), Some(12));
+    assert_eq!(nav(Some(2), Letter(b's')), Some(13));
     let disabled = [Row::Separator, Row::Item { lead: startmenu::Lead::None, label: b"x", flyout: false, disabled: true }];
     assert_eq!(startmenu::navigate(&disabled, None, Down), None);
     // a cut menu scrolls to show the focused row
     let ms = startmenu::rect(small, Scale::NORMAL, rows);
-    let first = startmenu::first_showing(ms, Scale::NORMAL, rows, 0, 12);
+    let first = startmenu::first_showing(ms, Scale::NORMAL, rows, 0, 13);
     assert!(first > 0);
     let mut seen = false;
     for y in ms.y..ms.y + ms.h {
-        seen |= startmenu::row_at(ms, Scale::NORMAL, rows, first, 50, y) == Some(12);
+        seen |= startmenu::row_at(ms, Scale::NORMAL, rows, first, 50, y) == Some(13);
     }
     assert!(seen);
 }
@@ -489,7 +490,7 @@ fn drawing_never_panics_or_spills() {
         let n = rng.range(0, 40) as usize;
         let tl = Layout::new(rect, s, n, rng.next() as usize, rng.next() % 2 == 0, rng.wild(200));
         let entries = [taskbar::Entry { title: b"x", icon: Icon::FILES, state: taskbar::State::Active, hover: false, pressed: false }; 40];
-        taskbar::draw(&mut c, &l, &t, s, &tl, &taskbar::Bar { entries: &entries[..n], start_open: true, start_hover: false, start_focus: true, clock: &[b"14:05", b"01/12/2026"] });
+        taskbar::draw(&mut c, &l, &t, s, &tl, &taskbar::Bar { entries: &entries[..n], start_open: true, start_hover: false, start_focus: true, clock: &[b"14:05", b"01/12/2026"], jobs: None });
         let m = startmenu::rect(rect, s, &startmenu::M1_ROWS);
         startmenu::draw(&mut c, &l, &t, s, m, &startmenu::M1_ROWS, rng.next() as usize % 14, Some(3));
         wallpaper::draw(&mut c, &l, r(rng.wild(100), rng.wild(100), rng.range(0, 400), rng.range(0, 400)));
@@ -724,4 +725,33 @@ fn task_view_outlines_show_on_a_black_desktop() {
             assert!(contrast(outline(&look), under) >= 300, "{p:?}: {:06x} on {under:06x}", outline(&look));
         }
     }
+}
+
+#[test]
+fn tray_jobs_item_and_toasts() {
+    use crate::ui::toast;
+    for pct in [100, 200] {
+        let s = Scale::new(pct);
+        let screen = r(0, 0, 1024 * pct as i32 / 100, 768 * pct as i32 / 100);
+        let plain = Layout::new(screen, s, 3, 0, true, s.px(80));
+        assert!(plain.jobs.is_empty(), "no jobs item unless asked");
+        let jw = s.px(16) + s.px(14);
+        let l = Layout::with_tray(screen, s, 3, 0, true, s.px(80), jw);
+        // the well grows by the item and a gap; the clock stays where it was, at the right
+        assert_eq!(l.well.w, plain.well.w + jw + s.px(8));
+        assert_eq!((l.clock, l.well.right()), (plain.clock, plain.well.right()));
+        assert_eq!((l.jobs.x, l.jobs.w, l.jobs.h), (l.well.x + s.px(8), jw, l.well.h));
+        assert!(l.jobs.right() + s.px(8) as i64 <= l.clock.x as i64);
+        // the buttons give way to the bigger tray
+        assert!(l.button_w <= plain.button_w);
+    }
+    // toasts: 280 x 56 u, 8 u from the right edge and above the taskbar, stacked 8 u apart
+    let s = Scale::NORMAL;
+    let work = r(0, 0, 1024, 728);
+    assert_eq!(toast::rect(work, s, 0), r(1024 - 8 - 280, 728 - 8 - 56, 280, 56));
+    assert_eq!(toast::rect(work, s, 2).y, 728 - 8 - 56 - 2 * 64);
+    assert_eq!(toast::at_point(work, s, 3, 1000, 700), Some(0));
+    assert_eq!(toast::at_point(work, s, 1, 1000, 640), None);
+    let b = toast::bounds(work, s, 3);
+    assert!(b.contains_rect(&toast::rect(work, s, 2)) && b.contains_rect(&toast::rect(work, s, 0)));
 }

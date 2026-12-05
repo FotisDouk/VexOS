@@ -362,7 +362,11 @@ impl Manager {
             (Command::SendToDesktop, Some(id)) => self.ui.start_send(&mut self.desk, id),
             (Command::WindowMenu, Some(id)) => self.ui.open_menu(&mut self.desk, id, None),
             (Command::Run, _) => self.ui.toggle_run(&mut self.desk),
-            // the Task Manager comes with a later milestone
+            (Command::TaskManager, _) => {
+                if let Err(CmdError::Message(e)) = crate::desktop::launch::open_task_manager() {
+                    crate::println!("error: {e}");
+                }
+            }
             _ => {}
         }
     }

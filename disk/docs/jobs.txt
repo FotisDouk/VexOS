@@ -69,7 +69,8 @@ Commands
   kill N            ask job N to stop (a program stops as with Ctrl-C)
   kill -f N         end it at once
   tasks             every task, jobs marked with '&'
-'jobs' prints the running jobs first, then the ended ones, for example:
+'jobs' prints the running jobs first, then the ended ones, each job once,
+for example:
       ID  STATE        RUN TIME  MEMORY  NAME
        5  waiting          0:00  slot 1  clock
        6  needs input      0:00  slot 2  guess
@@ -99,10 +100,17 @@ gets no keys there) or the job ends:
 'fg' works only on jobs ("task 3 is not a background job"), and not from
 inside a job.
 
+On the windowed desktop
+-----------------------
+* The tray at the right of the taskbar shows how many jobs run; a click
+  opens the Task Manager.
+* When a job ends, a toast above the tray shows its name and how it ended
+  for about 3 seconds (the shell's line above is still printed).
+* The Task Manager (Start, Alt+J, desktop.txt) lists jobs and windows
+  together: Enter on a job does 'fg', Delete ends it (like 'kill').
+
 Limits
 ------
 Ctrl-C reaches a job only in a window that 'fg' gave it; elsewhere use
 'kill'. There are no pipes between jobs, no redirection of a job's output
-to a file, and no way to turn a job into an ordinary window task. The
-desktop's Task Manager, a tray count of jobs and pop-up messages when one
-ends are still to come.
+to a file, and no way to turn a job into an ordinary window task.
