@@ -34,8 +34,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// showing a screen draws its cells over any pixels.
 static SHOWS: AtomicU64 = AtomicU64::new(0);
 
-/// Per task: how often its window was resized. Added to the display's generation, so a resize
-/// makes full-screen code lay itself out again exactly as a mode change does.
+/// Per task: how often its window was resized or its pixel layer made again. Added to the
+/// display's generation, so a resize makes full-screen code lay itself out again exactly as a mode
+/// change does, and an app that drew its pixels into a layer that then went draws them again.
 static VIEW_GEN: [AtomicU64; MAX_TASKS] = [const { AtomicU64::new(0) }; MAX_TASKS];
 /// The windowed desktop runs (see the module comment). Read without the lock by the view
 /// functions.
@@ -920,31 +921,38 @@ pub fn copy_cells(slot: usize, row: usize, col: usize, out: &mut [u16]) -> usize
 /// Makes sure task `slot`'s window has a pixel layer of its screen's size. False if there is no
 /// such screen or the heap cannot hold the layer.
 fn ensure_surface(slot: usize) -> bool {
-    let (grid, have) = {
+    // A window that is being opened is resized by the desktop just as its app starts, and a mode
+    // or theme change may come meanwhile: the layer made for the old size or generation is not
+    // kept, and it is made again (a few times at most: it is a transient, not a lack of memory).
+    for _ in 0..4 {
+        let (grid, have) = {
+            let mut console = CONSOLE.lock();
+            let have = console.surfaces.get(slot).is_some_and(|s| s.is_some());
+            let Some(screen) = console.current_or(slot) else { return false };
+            (screen.grid(), have)
+        };
+        if have {
+            return true;
+        }
+        // Made with no lock held: it may be megabytes. (Dropped after the lock if it is not kept.)
+        let Some(surface) = Surface::new(grid.0, grid.1) else { return false };
         let mut console = CONSOLE.lock();
-        let have = console.surfaces.get(slot).is_some_and(|s| s.is_some());
+        if !console.windowed || slot >= MAX_TASKS {
+            return false;
+        }
         let Some(screen) = console.current_or(slot) else { return false };
-        (screen.grid(), have)
-    };
-    if have {
+        if surface.made_for != display::generation() || screen.grid() != grid {
+            // A mode or theme change overtook it (and `fit_surfaces` has run without it), or the
+            // window was resized: again with what is there now.
+            continue;
+        }
+        screen.mark_all_dirty();
+        console.surfaces[slot] = Some(Box::new(surface));
         return true;
     }
-    // Made with no lock held: it may be megabytes. (Dropped after the lock if it is not kept.)
-    let Some(surface) = Surface::new(grid.0, grid.1) else { return false };
-    let mut console = CONSOLE.lock();
-    if !console.windowed || slot >= MAX_TASKS || surface.made_for != display::generation() {
-        // A mode or theme change overtook it (and `fit_surfaces` has run without it): the app
-        // asks again when it sees the new generation.
-        return false;
-    }
-    let Some(screen) = console.current_or(slot) else { return false };
-    if screen.grid() != grid {
-        // Resized meanwhile: the app asks again when it sees the new generation.
-        return false;
-    }
-    screen.mark_all_dirty();
-    console.surfaces[slot] = Some(Box::new(surface));
-    true
+    // Still moving: the app asks again when it sees the new generation (the change that
+    // overtook the layer moved it).
+    false
 }
 
 /// The most pixels drawn into a pixel layer in one hold of the console lock (the size of
@@ -1051,6 +1059,12 @@ pub fn fit_surface(slot: usize) {
         core::mem::replace(&mut console.surfaces[slot], new.map(Box::new))
     };
     drop(old);
+    // The app may have drawn its pixels into the layer that just went (it sees a theme or mode
+    // change before the desktop has fitted the layers, and draws at once): a new generation, so
+    // it draws them again into this one.
+    if let Some(gen) = VIEW_GEN.get(slot) {
+        gen.fetch_add(1, Ordering::AcqRel);
+    }
     // The cells go into the new layer now, not at the next step: the window may be composed
     // before that.
     sync_slot(slot);

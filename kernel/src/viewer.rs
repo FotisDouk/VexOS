@@ -618,8 +618,10 @@ impl Viewer {
             if console::generation() != self.generation {
                 self.refit();
             }
-            // Recorded before drawing: a screen shown meanwhile is noticed at the next wait.
-            let seen = (console::shows(), console::generation());
+            // Recorded before drawing: a screen shown meanwhile is noticed at the next wait. The
+            // generation is the one `refit` measured by, not a newer one: a window resized (or
+            // its layer made again) during the refit must be refitted again.
+            let seen = (console::shows(), self.generation);
             self.paint();
             let until = self.notice_until;
             // Showing any screen draws its cells over our pixels, so the pixels are drawn again;

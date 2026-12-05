@@ -196,6 +196,16 @@ mod live {
         Some((w.slot, task::name_of(w.slot)))
     }
 
+    /// True if the viewer's layer shows its picture: the pixel at the middle of the picture area
+    /// (a corner between swatches of colors.bmp, never the editor's background) differs from the
+    /// background of the blank cell at the top left.
+    fn picture_in_layer(slot: usize) -> bool {
+        let Some((w, h)) = console::surface_size(slot) else { return false };
+        let (mut middle, mut back) = ([0u32; 1], [0u32; 1]);
+        let ch = console::cell_px().1;
+        console::copy_pixels(slot, w / 2, (h - ch) / 2, &mut middle) == 1 && console::copy_pixels(slot, 1, 1, &mut back) == 1 && middle != back
+    }
+
     /// Waits for a focused window other than task `not`'s (the terminal, which is named after
     /// the command it runs) whose task is called `name`; returns its slot.
     fn window_named(wm: &mut Manager, name: &str, not: usize) -> usize {
@@ -244,6 +254,17 @@ mod live {
         assert_eq!(console::surface_size(viewer), Some((cols * cell.0, rows * cell.1)), "the layer is the window's grid in pixels");
         assert_eq!(rows_with(viewer, "text mode"), 0, "no text-mode note in a window");
         until(&mut wm, "the prompt back", |_| rows_with(term, "/>") == 3);
+
+        // A theme change with the viewer open: it sees the new generation before the desktop has
+        // made the layers again, and draws its picture into the layer that is about to go. The
+        // new layer must get the picture too (the desktop is not stepped for a while, so the
+        // viewer is certain to draw first).
+        until(&mut wm, "the picture in the layer", |_| picture_in_layer(viewer));
+        crate::theme::apply(crate::theme::current());
+        for _ in 0..30 {
+            pit::sleep_ms(10);
+        }
+        until(&mut wm, "the picture in the new layer", |_| picture_in_layer(viewer));
         close_focused(&mut wm, 1);
         type_text("paint\n");
         let painter = window_named(&mut wm, "paint", term);
