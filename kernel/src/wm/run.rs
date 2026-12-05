@@ -777,9 +777,11 @@ impl Manager {
 
     /// A picture of window `id`'s client, scaled to fit `pw` x `ph` pixels (the shape kept, the
     /// rest the content colour). The client is drawn at its own size into a scratch buffer
-    /// first, then scaled by area averaging; both buffers are allocated fallibly, `None` when
-    /// they do not fit (the card then shows a placeholder). A window that is hidden (minimised
-    /// or on another desktop) has its pixel layer brought up to date first.
+    /// first, then scaled by area averaging; both buffers are allocated fallibly and must leave
+    /// `picture::fits`' reserve (a thumbnail is a want: the scratch of a big window is megabytes,
+    /// and other tasks run while it is held), `None` when they do not (the card then shows a
+    /// placeholder). A window that is hidden (minimised or on another desktop) has its pixel
+    /// layer brought up to date first.
     fn make_thumb(&mut self, id: u32, pw: usize, ph: usize) -> Option<Thumb> {
         let at = self.desk.windows.iter().position(|w| w.id == id)?;
         let m = self.desk.m;
@@ -800,9 +802,13 @@ impl Manager {
                 console::sync_pixels(slot, |_, _, _, _| {});
             }
         }
-        let mut scratch = heap::try_vec(cw.checked_mul(ch)?, 0u32)?;
+        let (n, k) = (cw.checked_mul(ch)?, pw.checked_mul(ph)?);
+        if !crate::picture::fits(n.checked_add(k)?.checked_mul(4)?) {
+            return None;
+        }
+        let mut scratch = heap::try_vec(n, 0u32)?;
         self.comp.render_client(&self.desk.windows[at], &mut ConsoleCells, &mut scratch, cw, ch);
-        let mut px = heap::try_vec(pw.checked_mul(ph)?, 0u32)?;
+        let mut px = heap::try_vec(k, 0u32)?;
         let view = gfx::View::new(&scratch, cw, ch, cw)?;
         gfx::ui::wallpaper::render(gfx::ui::wallpaper::Mode::Fit, &view, pw, ph, self.ui.thumb_background(), &mut px).then_some(Thumb { w: pw, h: ph, px })
     }
