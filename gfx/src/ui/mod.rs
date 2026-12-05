@@ -18,6 +18,7 @@ pub mod preset;
 pub mod startmenu;
 pub mod switcher;
 pub mod taskbar;
+pub mod taskview;
 pub mod text;
 pub mod wallpaper;
 pub mod window;

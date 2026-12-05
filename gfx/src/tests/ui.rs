@@ -582,3 +582,129 @@ fn question_dialog_and_desktop_icons() {
     assert!(a > 0 && a == b && t.width(Weight::Regular, &b"a-rather-long-file-name.txt"[..a]) <= 88);
     assert_eq!(deskicon::split_label(&t, Scale::NORMAL, b"notes.txt"), (9, 9));
 }
+
+#[test]
+fn task_view_layout_matches_the_design() {
+    use crate::ui::taskview::{Layout, Params};
+    let p = |screen: (i32, i32), desktops, windows| Params { screen, desktops, windows, first_tile: 0, first_row: 0 };
+    // 1024x768 at 100%: tiles 128 x 96, the divider at 160, the grid 536 u tall
+    let work = r(0, 0, 1024, 728);
+    let l = Layout::new(work, Scale::NORMAL, p((1024, 768), 1, 0));
+    assert_eq!((l.tiles, l.tile_size()), (2, (128, 96)), "one desktop and the New tile");
+    assert_eq!(l.tile(0).unwrap().y, 16);
+    assert_eq!(l.divider.y, 160);
+    assert_eq!(l.grid.y, 176);
+    assert_eq!(l.grid.h, 536);
+    let (t0, t1) = (l.tile(0).unwrap(), l.tile(1).unwrap());
+    assert_eq!((t0.x, t1.x - t0.right() as i32), (1024 / 2 - 136, 16), "centred, 16 u apart");
+    assert_eq!(l.tile_chip(0).unwrap().h, 24);
+    assert_eq!(l.tile_chip(0).unwrap().y, 16 + 96 + 8);
+    // the grid: 1, 4, 12 and 30 windows (the design's examples)
+    let grid = |work: Rect, screen, windows| {
+        let l = Layout::new(work, Scale::NORMAL, p(screen, 1, windows));
+        (l.cols, l.picture_size().0, l.shown_rows >= l.rows)
+    };
+    assert_eq!(grid(work, (1024, 768), 1), (1, 320, true));
+    assert_eq!(grid(work, (1024, 768), 4), (3, 309, true));
+    assert_eq!(grid(work, (1024, 768), 12), (5, 179, true));
+    assert_eq!(grid(work, (1024, 768), 30), (8, 106, true));
+    assert_eq!(grid(r(0, 0, 800, 560), (800, 600), 30), (9, 67, true));
+    // 1920x1080: 30 windows never need the smallest cards
+    let big = Layout::new(r(0, 0, 1920, 1040), Scale::NORMAL, p((1920, 1080), 3, 30));
+    assert!(big.picture_size().0 > 106 && big.shown_rows >= big.rows);
+    // nothing overlaps and everything is inside the work area, for 0 to 62 windows and 1 to 8 desktops
+    for (work, screen) in [(r(0, 0, 1024, 728), (1024, 768)), (r(0, 0, 800, 560), (800, 600)), (r(0, 0, 1920, 1040), (1920, 1080)), (r(0, 0, 800, 520), (800, 600))] {
+        for scale in [100, 200] {
+            let s = Scale::new(scale);
+            if work.h * 100 / (scale as i32) < 260 {
+                continue;
+            }
+            for desktops in 1..=8 {
+                for windows in [0usize, 1, 2, 5, 12, 30, 62] {
+                    let l = Layout::new(work, s, p(screen, desktops, windows));
+                    let mut seen: alloc::vec::Vec<Rect> = alloc::vec::Vec::new();
+                    for i in 0..l.tiles {
+                        if let Some(t) = l.tile(i) {
+                            assert!(work.contains_rect(&t), "tile {i} of {desktops} at {work:?}/{scale}: {t:?}");
+                            seen.push(t);
+                        }
+                    }
+                    for i in 0..l.count {
+                        if let Some(c) = l.card(i) {
+                            assert!(work.contains_rect(&c), "card {i} of {windows} at {work:?}/{scale}: {c:?}");
+                            assert!(l.picture(i).unwrap().bottom() <= l.caption(i).unwrap().y as i64 + 1);
+                            seen.push(c);
+                        }
+                    }
+                    for (a, ra) in seen.iter().enumerate() {
+                        for rb in &seen[a + 1..] {
+                            assert!(!ra.overlaps(rb), "{ra:?} overlaps {rb:?} ({desktops} desktops, {windows} windows, {work:?}/{scale})");
+                        }
+                    }
+                    let shown = (0..l.count).filter(|&i| l.card(i).is_some()).count();
+                    assert!(windows == 0 || shown >= 1);
+                }
+            }
+        }
+    }
+    // 400x300 u with 8 desktops: the strip scrolls, the grid scrolls by rows and keeps the chosen card in view
+    let small = Layout::new(r(0, 0, 400, 260), Scale::NORMAL, p((400, 300), 8, 30));
+    assert!(small.back.is_some() && small.shown_tiles < small.tiles, "{small:?}");
+    assert!(small.shown_rows < small.rows);
+    let last = Layout::new(r(0, 0, 400, 260), Scale::NORMAL, Params { first_row: small.first_row_showing(29), first_tile: small.first_tile_showing(7), ..p((400, 300), 8, 30) });
+    assert!(last.card(29).is_some() && last.tile(7).is_some());
+    // hit tests agree with the rectangles
+    let l = Layout::new(work, Scale::NORMAL, p((1024, 768), 3, 6));
+    let c = l.card(4).unwrap();
+    assert_eq!(l.card_at(c.x + 3, c.y + 3), Some(4));
+    assert_eq!(l.tile_at(l.tile(3).unwrap().x + 2, 30), Some(3), "the New tile");
+    assert_eq!(l.tile_at(l.tile(1).unwrap().x + 2, l.tile_chip(1).unwrap().y + 2), Some(1), "the chip counts");
+    assert_eq!(l.tile_at(2, 2), None);
+}
+
+#[test]
+fn task_view_is_drawn_dimmed_with_chips() {
+    use crate::canvas::View;
+    use crate::ui::taskview::{self, CardView, Content, Layout, Params, TileView, TileWin};
+    let look = Preset::Classic.look();
+    let font = UiFont::parse(UI_FONT_DATA).unwrap();
+    let t = UiText::new(Some(&font), None, Scale::NORMAL);
+    let work = r(0, 0, 640, 440);
+    let l = Layout::new(work, Scale::NORMAL, Params { screen: (640, 480), desktops: 2, windows: 2, first_tile: 0, first_row: 0 });
+    let (tw, th) = l.tile_size();
+    let (pw, ph) = l.picture_size();
+    let tile_px = alloc::vec![0x123456u32; (tw * th) as usize];
+    let wins = [TileWin { rect: r(320, 240, 320, 240), active: true, bar: 24 }];
+    let card_px = alloc::vec![0xAB00CDu32; (pw * ph) as usize];
+    let tiles = [
+        TileView { label: b"Desktop 1", short: b"1", current: true, viewed: true, focused: false, drop: false, count: 2, wall: View::new(&tile_px, tw as usize, th as usize, tw as usize), windows: &wins },
+        TileView { label: b"Desktop 2", short: b"2", current: false, viewed: false, focused: false, drop: false, count: 0, wall: None, windows: &[] },
+    ];
+    let card = |title: &'static [u8], sel, pic| CardView { title, icon: Icon::TERMINAL, minimised: false, pic, selected: sel, close: sel, close_hover: false, lifted: false };
+    let cards = [card(b"Terminal", true, View::new(&card_px, pw as usize, ph as usize, pw as usize)), card(b"Files", false, None)];
+    let mut buf = Buf::new(640, 440, 640);
+    buf.canvas().fill_rect(work, 0xFFFFFF);
+    taskview::draw(&mut buf.canvas(), &look, &t, Scale::NORMAL, &l, &Content { screen: (640, 480), tiles: &tiles, new_focused: false, new_drop: false, cards: &cards });
+    assert!(buf.padding_intact());
+    let at = |x: i32, y: i32| buf.v[y as usize * 640 + x as usize];
+    // the dim: white darkened by 160/256 toward the palette's black
+    assert_eq!(at(3, 3), look.darken(0xFFFFFF, 160), "the dimmed screen");
+    // a tile's wallpaper and, scaled from the screen, its window; a card's picture
+    let (t0, p0) = (l.tile(0).unwrap(), l.picture(0).unwrap());
+    assert_eq!(at(t0.x + 3, t0.y + 3), 0x123456);
+    assert_eq!(at(t0.x + t0.w * 3 / 4, t0.y + t0.h * 3 / 4), look.shell.bg, "the window in the tile's lower right");
+    assert_eq!(at(t0.x + t0.w * 3 / 4, t0.y + t0.h / 2 + 1), look.window_active.bg, "and its title bar");
+    let t1 = l.tile(1).unwrap();
+    assert_eq!(at(t1.x + 3, t1.y + 3), look.black, "no wallpaper picture: black");
+    assert_eq!(at(p0.x + p0.w / 2, p0.y + p0.h / 2), 0xAB00CD);
+    // the chips are on the switcher face, and the current desktop's is the selected one
+    let chip = l.tile_chip(0).unwrap();
+    assert_eq!(at(chip.x + chip.w / 2, chip.y + 1), look.switcher_selected.bg);
+    let chip1 = l.tile_chip(1).unwrap();
+    assert_eq!(at(chip1.x + chip1.w / 2, chip1.y + 1), look.switcher.bg);
+    // the close button of the selected card is on the card's picture
+    let x = l.close(0).unwrap();
+    assert_eq!(at(x.x + 1, x.y + 1), look.button_close.bg);
+    // no text straight on the dim: the divider is a switcher line
+    assert_eq!(at(l.divider.x + 4, l.divider.y), look.switcher.bg);
+}

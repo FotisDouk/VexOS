@@ -5,7 +5,7 @@
 
 use super::art::Icon;
 use super::{at, bevel, centre, edges, focus_ring, inset, shadow, Edge, Look, Scale, UiText, Weight};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, View};
 use crate::rect::Rect;
 
 /// A window's card.
@@ -14,6 +14,8 @@ pub struct Card<'t> {
     pub title: &'t [u8],
     pub icon: Icon,
     pub minimised: bool,
+    /// The window's thumbnail (M3), made at [`picture_size`]; without it the 2x icon shows.
+    pub pic: Option<View<'t>>,
 }
 
 const PAD: i32 = 16;
@@ -98,6 +100,11 @@ impl Layout {
     }
 }
 
+/// The size of a big card's picture in pixels (thumbnails are made at it).
+pub fn picture_size(s: Scale) -> (i32, i32) {
+    (s.px(112), s.px(56))
+}
+
 /// Draws the panel; `selected` is the chosen card.
 pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, l: &Layout, cards: &[Card], selected: usize) {
     shadow(c, look, s, l.panel);
@@ -116,8 +123,13 @@ pub fn draw(c: &mut Canvas, look: &Look, text: &UiText, s: Scale, l: &Layout, ca
         if l.big {
             let pic = s.rect(r.x, r.y, 8, 8, 112, 56);
             c.fill_rect(pic, look.content.bg);
-            let iy = centre(pic.y, pic.h, s.px(32));
-            card.icon.draw(c, look, s, centre(pic.x, pic.w, s.px(32)), iy, 2, card.minimised);
+            match &card.pic {
+                Some(view) => c.blit(view, Rect::new(0, 0, pic.w, pic.h), pic.x, pic.y),
+                None => {
+                    let iy = centre(pic.y, pic.h, s.px(32));
+                    card.icon.draw(c, look, s, centre(pic.x, pic.w, s.px(32)), iy, 2, card.minimised);
+                }
+            }
             let line = s.rect(r.x, r.y, 8, 68, 112, 16);
             text.draw_centered(c, Weight::Regular, line, caption, pair.fg);
         } else {
