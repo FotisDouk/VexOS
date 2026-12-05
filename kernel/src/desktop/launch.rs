@@ -9,15 +9,14 @@
 //! icons) use to open something: each `Launch` names what to open, and it opens in a new task,
 //! which on the windowed desktop is a new window that takes the focus.
 //!
-//! The Files window (M1) is the home screen's icon grid (`Home`) running as a task of its own in
-//! a window: folders open in the same window, files open in windows of their own, Ctrl-Q or the
-//! close button closes it.
+//! The Files window (`files.rs`) is a list of one folder in a cell window of its own: folders
+//! open in the same window, files open in windows of their own, Ctrl-Q or the close button closes
+//! it.
 
-use super::home::{Action, Home, DESKTOP_DIR};
-use super::{layout, open, open_paint, open_terminal, request_switch_sized};
-use crate::input::{self, Key};
+use super::home::DESKTOP_DIR;
+use super::{open, open_paint, open_terminal, request_switch_sized};
 use crate::shell::CmdError;
-use crate::{console, fs, mouse, pit, task};
+use crate::{fs, task};
 use alloc::format;
 use alloc::string::String;
 
@@ -75,7 +74,7 @@ pub fn spawn_window(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usi
 }
 
 /// `spawn_window` with a window of `grid` cells (columns, rows) instead of the default.
-fn spawn_sized(name: &str, grid: Option<(usize, usize)>, f: impl FnOnce() + Send + 'static) -> Result<usize, CmdError> {
+pub fn spawn_sized(name: &str, grid: Option<(usize, usize)>, f: impl FnOnce() + Send + 'static) -> Result<usize, CmdError> {
     let slot = task::spawn(name, f)?;
     request_switch_sized(slot, grid);
     Ok(slot)
@@ -84,6 +83,10 @@ fn spawn_sized(name: &str, grid: Option<(usize, usize)>, f: impl FnOnce() + Send
 /// The Files window's size in cells, as the layouts ask: the home screen's grid is made for
 /// 80x24 (the text desktop's screen above its taskbar).
 pub const FILES_GRID: (usize, usize) = (80, 24);
+/// The Image Viewer's client in cells: 632 x 448 u, a window of 640 x 480 u.
+pub const VIEWER_GRID: (usize, usize) = (79, 28);
+/// Paint's client in cells: 696 x 448 u (canvas 583 x 432, panel 112), a window of 704 x 480 u.
+pub const PAINT_GRID: (usize, usize) = (87, 28);
 
 /// The last part of a path (the path itself for `/`).
 pub fn file_name(path: &str) -> &str {
@@ -107,65 +110,11 @@ pub fn open_files(folder: &str) -> Result<usize, CmdError> {
         return Err(CmdError::Message(format!("{folder} is not a folder")));
     }
     let folder = String::from(folder);
-    spawn_sized(&files_title(&folder), Some(FILES_GRID), move || files(&folder))
+    spawn_sized(&files_title(&folder), Some(FILES_GRID), move || super::files::run(&folder))
 }
 
-/// The Files window's task: the icon grid of `folder` on this task's screen, with its keys and
-/// mouse as on the home screen.
-fn files(folder: &str) {
-    // Clicks, double-clicks and drags on the grid come here, relative to the window.
-    let _grab = mouse::grab(mouse::Use::Pointer);
-    let mut home = Home::new();
-    home.files = true;
-    home.load(folder);
-    let mut shown_folder = String::new();
-    let mut generation = u64::MAX;
-    loop {
-        if console::generation() != generation {
-            generation = console::generation();
-            console::set_cursor_visible(false);
-            home.set_screen(console::cols(), console::rows());
-        }
-        if home.cwd != shown_folder {
-            shown_folder = home.cwd.clone();
-            task::rename(task::current(), &files_title(&shown_folder));
-        }
-        if home.dirty {
-            home.render();
-        }
-        let Some(key) = input::read_key_until(|| console::generation() != generation) else { continue };
-        let action = match key {
-            // The window is being closed.
-            Key::Close => return,
-            Key::Mouse(event) => home.mouse(event, console::cell_px(), pit::ticks()),
-            key => home.handle(key),
-        };
-        if files_action(&mut home, action) {
-            return;
-        }
-    }
-}
-
-/// Does what the grid asked for. True: close the window (Ctrl-Q).
-pub(super) fn files_action(home: &mut Home, action: Action) -> bool {
-    let cwd = home.cwd.clone();
-    let result = match action {
-        Action::None => Ok(()),
-        Action::Quit | Action::QuitNow => return true,
-        Action::Enter(path) => {
-            home.load(&path);
-            Ok(())
-        }
-        Action::Open(path) => open(&path, &[], &cwd, false).map(drop),
-        Action::Edit(path) => open(&path, &[], &cwd, true).map(drop),
-        Action::NewTerminal => open_terminal(&cwd).map(drop),
-        Action::Paint(file) => open_paint(file.as_deref(), &cwd).map(drop),
-        Action::SaveLayout(places) => layout::save(&cwd, &places)
-            .map_err(|e| CmdError::Message(format!("could not save the icon places: {e}"))),
-    };
-    if let Err(CmdError::Message(message)) = result {
-        home.message = message;
-        home.dirty = true;
-    }
-    false
+/// Opens `path` in the hex editor, in a window of its own (any file can be edited as hex).
+pub fn edit_as_hex(path: &str) -> Result<usize, CmdError> {
+    let editor = crate::hexedit::HexEditor::open(path).map_err(|e| CmdError::Message(format!("{path}: {e}")))?;
+    spawn_window(file_name(path), move || editor.run())
 }

@@ -87,9 +87,13 @@ Alt+H, or a click on the wallpaper, gives the icons the keyboard:
   A             arrange: put the icons back in order
   T             a new terminal
   R             read the folder again (after changes)
+  C             the chosen icon's menu (also the Menu key and Shift+F10),
+                see "Context menus"
+  W             the wallpaper's menu
   Ctrl-Q        leave the desktop
 The mouse: a click chooses an icon, a double-click opens it, dragging one
-moves it (let go outside the free cells, or press Esc, to put it back).
+moves it (let go outside the free cells, or press Esc, to put it back). A
+right click on an icon opens its menu.
 Places are saved in /system/icons.cfg, which has one line per icon that you
 may edit (the file is shared with the text desktop):
   "/desktop" "welcome.txt" 3 0      folder, icon, column, row (from 0)
@@ -162,11 +166,13 @@ These Alt keys belong to the desktop and are not passed to programs:
   Alt+[  Alt+]  snap to the left / right half (also Win+Left, Win+Right)
   Alt+F         full screen on or off (also F11)
   Alt+Space     the window menu
+  Alt+R         the Run box (also Win+R), see "The Run box"
 Every other key goes to the window that has the keyboard, so a program's
 own keys (Ctrl-S, Ctrl-Q, Esc, F keys, ...) work as the manual says. The
 keys of a .vex program that are taken by the desktop are listed in
 syscalls.txt. Over a serial terminal each Alt key is Esc and then the key
-(Esc t, Esc q, Esc Tab, Esc h, Esc s, Esc m, Esc x, Esc f, Esc space).
+(Esc t, Esc q, Esc Tab, Esc h, Esc s, Esc m, Esc x, Esc f, Esc space,
+Esc r).
 Alt+[ and Alt+] do NOT work there: Esc then [ is how a terminal starts
 every arrow and function key, so they are not available over serial. Snap
 by dragging, or with a real keyboard.
@@ -241,7 +247,8 @@ window's edge or corner (the direction you can drag). In summary:
   edge or corner          drag: resize
   buttons _ [] X          click; they light up under the pointer
   taskbar                 as above: click, middle click, right click
-  wallpaper and icons     click, double-click, drag, as in "The icons"
+  wallpaper and icons     click, double-click, drag, as in "The icons";
+                          right click: a context menu ("Context menus")
 Everything the mouse does has a key; with no mouse nothing is missing.
 
 Opening files
@@ -266,21 +273,101 @@ Programs in windows
 Typed in a terminal window, 'edit', 'gview' and 'paint' open a new window
 and the prompt comes back at once, as 'start' does; 'view' stays inside the
 terminal's window. Errors (no such file, not a picture) are still one line
-in the terminal. Until windows get real pixels, gview and paint show their
-character forms there (commands/images.txt). Outside the windowed desktop
-these commands run where they were typed, as before. Closing a window (X
-button, Alt+Q) is the program's own quit, Ctrl-Q: an editor or paint with
-unsaved changes warns and stays open, and closing it again discards them.
+in the terminal. Outside the windowed desktop these commands run where they
+were typed, as before. Closing a window (X button, Alt+Q) is the program's
+own quit, Ctrl-Q: an editor or paint with unsaved changes warns and stays
+open, and closing it again discards them.
+'gview' and 'paint' draw real pixels in their windows (images.txt): the
+picture, the canvas and paint's panel are exact, at any text size, and
+they are drawn again to fit when you resize or maximise the window. Another
+window may overlap them, and moving it away shows them whole again. 'gview'
+opens in a window of 79x28 cells and 'paint' in one of 87x28 (the canvas
+and the panel), both resizable like any other. In paint the mouse and the
+wheel work inside the window (images.txt).
 
 The Files window
 ----------------
-'start' on a folder (start /pictures) opens a Files window: the icon grid
-of the home screen in a window, titled "/pictures - Files", with the same
-keys and mouse as the icons above. Folders open in the same window
-(Backspace: the folder above, Esc: /desktop); files open in windows of
-their own, as "Opening files" says; T opens a terminal in the folder
-shown. Ctrl-Q closes the window (it does not leave the desktop there).
-Moving icons saves their places in /system/icons.cfg as on the icons.
+'start' on a folder (start /pictures), the Files icon, the Start menu's
+Files, Documents and Pictures, and Enter on a folder icon open a Files
+window, titled "/pictures - Files". It shows one folder:
+  [<- Back] [^ Up] /pictures            the path bar: Back and Up, then
+                                        the folder (the start is cut with
+                                        ... when it is too long)
+     Name              Type       Size  the header
+  [] wallpapers        Folder           the list: a picture for the type,
+  [] colors.bmp        Picture    7 KiB the name, the type (Folder, Text,
+  3 items          Free: 54.5 MiB       Assembly, Program, Script, System,
+                                        Boot, Raw, Picture) and the size
+The last row is the status bar: the number of items and the free space on
+the disk. Folders come first, then files, each by name without regard to
+capitals. A narrow window drops the Type column, then the Size column. The
+last column is a scroll bar (the arrows at its ends, a thumb between).
+Keys:
+  arrows        move the choice        Home / End      first / last
+  PgUp / PgDn   a page                 a letter        the next name that
+                                                       starts with it
+  Enter         open: a folder shows in the same window; files open as
+                "Opening files" says, in windows of their own
+  Backspace     the folder above       Alt+Left        back to the folder
+                                                       you came from
+  E             edit the file (text types in the text editor, the rest in
+                the hex editor)        T  text editor   H  hex editor
+  P             paint: on the chosen picture, or a blank canvas
+  W             set the chosen picture as the wallpaper
+  N             rename: type the new name on the status row, Enter does it,
+                Esc stops. It works as 'mv' does: a new name in the same
+                folder, or an existing folder to move it into
+  K             make a folder: type its name, Enter makes it
+  Delete        asks "Delete NAME? (y/n)" ("Delete NAME and everything in
+                it? (y/n)" for a folder, and a warning for the files the
+                disk boots from); y deletes, any other answer does not
+  R             read the folder again    C, Menu, Shift+F10   the menu
+  Ctrl-Q        closes the window (it does not leave the desktop)
+Errors (a name that exists, a folder that cannot be read) show on the status
+row until the next key and change nothing. The mouse: a click chooses, a
+double-click opens, a right click opens the menu on that entry, the wheel
+scrolls three rows, the arrows and the track of the scroll bar scroll, and
+Back and Up in the path bar are buttons. Dragging files between folders is
+not possible; use N or 'mv'. These keys are the window's own: over serial
+only the plain keys work (not Menu, Shift+F10 or Alt+Left).
+
+Context menus
+-------------
+A right click opens a menu where the pointer is; every menu also opens with
+a key, and the arrows, Enter, a letter (the underlined one) and Esc work in
+it. A click anywhere else, or Esc, closes it without doing anything.
+  desktop icon     right click, or C, the Menu key, Shift+F10 on the chosen
+                   icon: Open (Enter), Edit (E, grey for a folder or a
+                   built-in icon), and for a picture Set as wallpaper
+  wallpaper        right click on empty wallpaper, or W: Arrange icons (A),
+                   Refresh (R), New Terminal (T), Paint (P)
+  Files entry      right click on an entry, or C, the Menu key or Shift+F10
+                   in the Files window: Open, Edit as text, Edit as hex, Set
+                   as wallpaper (pictures), Rename, Delete. Each is a key of
+                   the window (Enter, T, H, W, N, Delete), shown in the menu
+  taskbar button   right click: the window menu (see "Windows"): Restore, Move,
+                   Size, Minimise, Maximise, Close
+  title bar        right click: the window menu
+Set as wallpaper does what 'theme wallpaper FILE' does: the picture is shown
+at once (as 'theme wallpaper.mode' says) and the name is saved in
+/system/theme.cfg. If the picture cannot be shown (too big for the memory
+left), the desktop stays black and says why on the manager's own screen.
+
+The Run box
+-----------
+Alt+R (or Win+R) opens a small window with one line: "Type a program or file
+name". Enter, or the OK button, runs the line as 'start' runs a name: a
+program (clock, /programs/hello.vex), a script (colors.v), or a file to open
+(welcome.txt, which opens the editor). A name is looked up as a path first,
+then in /desktop and /programs, with .vex, .v or .asm added if it is not
+there as typed; words after the name are the program's arguments, with
+"double quotes" to keep spaces. A line that does not name anything stays in
+the box with a message under it ("no such program: x"). Up and Down bring
+back the last 16 lines you ran (the line you were typing comes back after
+the newest); Ctrl-U clears the line; Tab moves between the line, OK and
+Cancel. Esc, Cancel, the X button, a click outside the box, or Alt+R again
+close it. A trailing '&' is accepted and ignored for now: the program runs
+in a window of its own (background jobs come later).
 
 Terminals
 ---------
@@ -342,8 +429,10 @@ Limits
   the clock and Alt+Tab, until it turns them back on.
 * While the disk is read or written, the other tasks wait; with the BIOS
   disk driver (hardware.txt) that can take a moment.
-* Windows hold text cells only for now: gview and paint show their
-  character forms in a window, not real pixels.
+* Each pixel window (gview, paint, the Files window's icons) keeps a copy
+  of its pixels: 4 bytes for each pixel of the window, so a maximised window
+  on a 1920x1080 screen takes 8 MiB. When the memory is not enough the
+  window shows its character form (images.txt) instead.
 
 THE TEXT DESKTOP
 ================

@@ -21,12 +21,11 @@ fn show_picture(shell: &Shell, a: &Args, gview: bool) -> CmdResult {
     let [file] = a.pos[..] else { return Err(CmdError::Usage) };
     let path = shell.path(file);
     let window = gview && crate::desktop::launch::in_window();
-    // Windows have no pixels yet: gview shows its character view there, without the
-    // "text mode" note.
-    let viewer = Viewer::open(&path, gview && !window, !a.has('n'))
+    // In a window gview draws real pixels into the window's own pixel layer.
+    let viewer = Viewer::open(&path, gview, !a.has('n'))
         .map_err(|e| CmdError::Message(format!("{name}: {file}: {e}")))?;
     if window {
-        crate::desktop::launch::spawn_window(crate::desktop::launch::file_name(&path), move || viewer.run())?;
+        crate::desktop::launch::spawn_sized(crate::desktop::launch::file_name(&path), Some(crate::desktop::launch::VIEWER_GRID), move || viewer.run())?;
     } else {
         viewer.run();
     }
@@ -58,7 +57,7 @@ pub(super) fn cmd_paint(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdRe
     };
     let paint = crate::paint::Paint::open(&shell.cwd, file, size).map_err(|e| CmdError::Message(format!("paint: {e}")))?;
     if crate::desktop::launch::in_window() {
-        crate::desktop::launch::spawn_window("paint", move || paint.run())?;
+        crate::desktop::launch::spawn_sized("paint", Some(crate::desktop::launch::PAINT_GRID), move || paint.run())?;
     } else {
         paint.run();
     }

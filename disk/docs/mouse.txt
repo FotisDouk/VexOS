@@ -5,7 +5,8 @@ A PS/2 mouse works on the desktop and in paint, and nowhere else. The
 terminal, the text editor, the hex editor, the shell and the picture
 viewers use the keyboard only: on the windowed desktop a click in their
 window gives it the keyboard and does nothing else, outside the desktop a
-mouse over them does nothing. Everything the mouse does can also be done
+mouse over them does nothing. (The Files window and the desktop's menus
+use it too, as below.) Everything the mouse does can also be done
 with the keyboard (desktop.txt, images.txt), and with no mouse at all
 nothing changes.
 
@@ -87,9 +88,16 @@ On the windowed desktop
   desktop icons             click chooses, double-click opens (two presses
                             within 400 ms), dragging moves; see
                             desktop.txt
-  wallpaper                 a click gives the icons the keyboard
+  desktop icon, right       a context menu: Open, Edit, Set as wallpaper
+  click                     (desktop.txt, "Context menus")
+  wallpaper                 a click gives the icons the keyboard; a right
+                            click opens the wallpaper's menu
+  Files window              click chooses, double-click opens, right click
+                            opens the menu of the entry, the wheel and the
+                            scroll bar scroll, Back and Up are buttons
+  Run box (Alt+R)           click OK or Cancel; a click outside closes it
 The right and middle buttons do nothing elsewhere, and the wheel does
-nothing yet outside paint.
+nothing outside paint and the Files window.
 
 On the text desktop
 -------------------

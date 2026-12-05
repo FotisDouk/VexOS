@@ -130,7 +130,7 @@ impl Icons {
             })
     }
 
-    fn path(&self, i: usize) -> String {
+    pub fn path(&self, i: usize) -> String {
         kfs::resolve(DESKTOP_DIR, &self.list[i].name)
     }
 
@@ -145,6 +145,11 @@ impl Icons {
             Kind::File(FileType::Dir) => Action::Enter(self.path(i)),
             Kind::File(_) => Action::Open(self.path(i)),
         }
+    }
+
+    /// Icons are being moved by keys (`M`).
+    pub fn is_moving(&self) -> bool {
+        self.moving.is_some()
     }
 
     /// A key while the icons have the keyboard. Returns what to do and whether anything shown

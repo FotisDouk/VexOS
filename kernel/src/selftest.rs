@@ -127,6 +127,15 @@ pub fn run() {
     test_only("opening apps (outside the desktop)", crate::desktop::selftest::launching);
     #[cfg(feature = "qemu-test")]
     test_only("apps in windows", crate::desktop::selftest::apps_in_windows);
+    test_only("the Files window's list", crate::desktop::selftest::files_model);
+    #[cfg(feature = "qemu-test")]
+    test_only("the Files window on the disk", crate::desktop::selftest::files_disk);
+    test_only("pixel layers of windows", crate::wm::selftest::surface);
+    test_only("pixel windows compose cleanly", crate::wm::selftest::pixel_window);
+    test_only("context menus", crate::wm::selftest::context_menus);
+    test_only("the Run box", crate::wm::selftest::run_box);
+    test_only("the menus and the Run box compose cleanly", crate::wm::selftest::menus_compose);
+    test_only("paint and gview in windows", paint::selftest::in_windows);
     every_boot("BIOS disk read", bios_disk_read);
     #[cfg(feature = "qemu-test")]
     test_only("keyboard byte survives a BIOS call", key_byte_after_bios_call);

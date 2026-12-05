@@ -22,11 +22,14 @@
 //! Lock order: console -> display (the manager holds no lock of its own while drawing).
 
 pub mod compose;
+pub mod context;
 pub mod geom;
 pub mod icons;
 pub mod pointer;
 pub mod run;
+pub mod runbox;
 pub mod selftest;
+pub mod surface;
 pub mod ui;
 pub mod wallpaper;
 
@@ -76,6 +79,9 @@ pub enum Request {
     /// Leave the desktop (asks first if windows are open, naming those with unsaved changes):
     /// the Start menu's entry.
     Leave,
+    /// A Files window (task `slot`) asks for its context menu at (x, y), client pixels; the last
+    /// is `context::files_flags`. The entry picked goes back to the window as a key.
+    FilesMenu(usize, i32, i32, u8),
 }
 
 /// Input for the manager that `input::pump` took: the desktop's keys (and whether they came

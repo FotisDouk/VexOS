@@ -2,13 +2,17 @@
 //! `Save as:`. They run in the test build only (`selftest::test_only`); the ones that write to
 //! the disk or start the windowed desktop are also compiled only there.
 
-use super::home::{Action, Home};
-use super::launch::{self, files_action};
+use super::files::{self, Act, Entry, Files, Hit, Looks, Prompt};
+use super::launch;
 use crate::editor::Editor;
-use crate::input::Key;
+use crate::input::{Key, Named, MOD_ALT, MOD_SHIFT};
+use crate::mouse::{self, Button};
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use kfs::FileType;
 
-/// Where commands open their apps, the names they get, and the Files window's actions.
+/// Where commands open their apps, the names they get, and the Files window's title.
 pub fn launching() {
     // Outside the desktop every command runs where it was typed.
     assert!(!launch::in_window(), "no window outside the desktop");
@@ -16,21 +20,6 @@ pub fn launching() {
     assert_eq!(launch::file_name("notes.txt"), "notes.txt");
     assert_eq!(launch::file_name("/"), "/");
     assert_eq!(launch::files_title("/pictures"), "/pictures - Files");
-
-    // The Files window: folders open in the same window, Ctrl-Q closes it.
-    let mut home = Home::new();
-    home.files = true;
-    home.load("/");
-    assert_eq!(home.cwd, "/");
-    assert!(!files_action(&mut home, Action::Enter(String::from("/docs"))), "a folder keeps the window");
-    assert_eq!(home.cwd, "/docs");
-    assert!(home.icons().iter().any(|i| i.name == "index.txt"), "the folder's files are shown");
-    assert!(!files_action(&mut home, Action::Enter(String::from("/no-such-folder"))));
-    assert_eq!(home.cwd, "/docs", "a folder that cannot be read leaves the window where it was");
-    assert!(home.message.contains("/no-such-folder"), "and says why: {}", home.message);
-    assert_eq!(home.handle(Key::Ctrl(b'q')), Action::Quit);
-    assert!(files_action(&mut home, Action::Quit), "Ctrl-Q closes the window");
-    assert_eq!(home.handle(Key::Backspace), Action::Enter(String::from("/")));
 }
 
 /// The editor's untitled buffer and `Save as:`, as far as it goes without writing.
@@ -249,11 +238,16 @@ mod live {
         type_text("gview /pictures/colors.bmp\n");
         let viewer = window_named(&mut wm, "colors.bmp", term);
         until(&mut wm, "the viewer's status bar", |_| rows_with(viewer, "colors.bmp") == 1);
+        until(&mut wm, "the viewer's pixel layer", |_| console::has_surface(viewer));
+        let (cols, rows) = console::screen_size(viewer).expect("the viewer's screen");
+        let cell = console::cell_px();
+        assert_eq!(console::surface_size(viewer), Some((cols * cell.0, rows * cell.1)), "the layer is the window's grid in pixels");
         assert_eq!(rows_with(viewer, "text mode"), 0, "no text-mode note in a window");
         until(&mut wm, "the prompt back", |_| rows_with(term, "/>") == 3);
         close_focused(&mut wm, 1);
         type_text("paint\n");
-        window_named(&mut wm, "paint", term);
+        let painter = window_named(&mut wm, "paint", term);
+        until(&mut wm, "paint's pixel layer", |_| console::has_surface(painter));
         until(&mut wm, "the prompt back", |_| rows_with(term, "/>") == 4);
         close_focused(&mut wm, 1);
 
@@ -271,11 +265,12 @@ mod live {
         // start on a folder: a Files window, which browses in place; Ctrl-Q closes it.
         type_text("start /pictures\n");
         let files = window_named(&mut wm, "/pictures - Files", term);
-        until(&mut wm, "the Files grid", |_| rows_with(files, "FILES  /pictures") == 1);
+        until(&mut wm, "the Files list", |_| rows_with(files, "wallpapers") == 1 && rows_with(files, "colors.bmp") == 1);
         until(&mut wm, "the Files window's own size", |_| console::screen_size(files) == Some(FILES_GRID));
+        until(&mut wm, "the Files window's icon layer", |_| console::has_surface(files));
         scancodes(&[0x0E, 0x8E]); // Backspace: the folder above
         until(&mut wm, "the folder above", |_| task::name_of(files) == "/ - Files");
-        until(&mut wm, "the grid of /", |_| rows_with(files, "FILES  / ") == 1);
+        until(&mut wm, "the list of /", |_| rows_with(files, "programs") == 1);
         ctrl(b'q');
         until(&mut wm, "the Files window closed", |wm| wm.desk.windows.len() == 1);
 
@@ -309,3 +304,274 @@ mod live {
 
 #[cfg(feature = "qemu-test")]
 pub use live::apps_in_windows;
+
+fn entry(name: &str, kind: FileType, size: u32) -> Entry {
+    Entry { name: String::from(name), kind, size }
+}
+
+fn press(f: &mut Files, row: usize, col: usize, button: Button, now: u64) -> Act {
+    let event = mouse::Event { action: mouse::Action::Down(button), x: (col * 8 + 3) as u16, y: (row * 16 + 5) as u16, dx: 0, dy: 0, buttons: button.bit() };
+    f.mouse(event, (8, 16), now)
+}
+
+fn window(entries: Vec<Entry>) -> Files {
+    let mut f = Files::new();
+    f.set_size(80, 24);
+    f.set_folder("/docs", entries, None);
+    f
+}
+
+fn text(cells: &[u16]) -> String {
+    cells.iter().map(|&c| (c & 0xFF) as u8 as char).collect()
+}
+
+/// The Files window's list model: labels, columns, the scroll thumb, what every key asks for,
+/// the questions on the status row, the mouse, and the text of the rows.
+pub fn files_model() {
+    assert_eq!((files::size_text(0), files::size_text(1023), files::size_text(2048)), ("0 B".into(), "1023 B".into(), "2 KiB".into()));
+    assert_eq!(files::size_text(1024 * 1024 + 104_000), "1.0 MiB");
+    assert_eq!(files::size_text(5 * 1024 * 1024 * 1024 / 2), "2.5 GiB");
+    assert_eq!((files::type_label(FileType::Dir), files::type_label(FileType::Image), files::type_label(FileType::Exe)), ("Folder", "Picture", "Program"));
+    // 80 columns: Name, Type at 58, Size at 69, the scroll column at 79; narrower drops columns
+    assert_eq!(files::columns(80), (57, Some(58), Some(69)));
+    assert_eq!(files::columns(40), (28, None, Some(29)));
+    assert_eq!(files::columns(20), (19, None, None));
+    assert_eq!(files::thumb(10, 0, 20, 18), (0, 18), "everything shows: the thumb fills the track");
+    assert_eq!(files::thumb(100, 0, 20, 18), (0, 3));
+    assert_eq!(files::thumb(100, 80, 20, 18), (15, 3), "scrolled to the end: the thumb is at the bottom");
+
+    let list = || {
+        vec![
+            entry("docs", FileType::Dir, 0),
+            entry("pictures", FileType::Dir, 0),
+            entry("a.txt", FileType::Text, 300),
+            entry("b.bmp", FileType::Image, 2048),
+            entry("prog.vex", FileType::Exe, 90),
+        ]
+    };
+    let mut f = window(list());
+    assert_eq!(f.visible(), 21);
+    // moving
+    f.handle(Key::Down);
+    assert_eq!(f.sel, 1);
+    f.handle(Key::End);
+    assert_eq!(f.sel, 4);
+    f.handle(Key::Down);
+    assert_eq!(f.sel, 4, "no further than the last");
+    f.handle(Key::Home);
+    assert_eq!(f.sel, 0);
+    f.handle(Key::PageDown);
+    assert_eq!(f.sel, 4);
+    f.handle(Key::PageUp);
+    assert_eq!(f.sel, 0);
+    // a letter jumps to the next name that starts with it
+    f.handle(Key::Char(b'B'));
+    assert_eq!(f.sel, 3);
+    f.handle(Key::Char(b'z'));
+    assert_eq!(f.sel, 3, "no such name: stays");
+    // opening
+    f.handle(Key::Home);
+    assert_eq!(f.handle(Key::Enter), Act::Enter("/docs/docs".into()));
+    f.handle(Key::Down);
+    f.handle(Key::Down);
+    assert_eq!(f.handle(Key::Enter), Act::Open("/docs/a.txt".into()));
+    assert_eq!(f.handle(Key::Backspace), Act::Enter("/".into()), "Backspace: the parent folder");
+    let root = Files::new();
+    assert!(root.back.is_empty() && root.selected().is_none());
+    let mut at_root = window(list());
+    at_root.cwd = "/".into();
+    assert_eq!(at_root.handle(Key::Backspace), Act::None, "the root has no parent");
+    // Back
+    assert_eq!(f.handle(Key::Combo { key: Named::Left, mods: MOD_ALT }), Act::None, "nothing to go back to");
+    f.back.push(("/pictures".into(), "b.bmp".into()));
+    assert_eq!(f.handle(Key::Combo { key: Named::Left, mods: MOD_ALT }), Act::Back("/pictures".into(), "b.bmp".into()));
+    assert!(f.back.is_empty());
+    // editing, painting, the wallpaper
+    f.handle(Key::Home);
+    assert_eq!(f.handle(Key::Char(b'e')), Act::None, "a folder is not edited");
+    assert_eq!(f.handle(Key::Char(b't')), Act::None);
+    f.handle(Key::Down);
+    f.handle(Key::Down);
+    assert_eq!(f.handle(Key::Char(b'e')), Act::Edit("/docs/a.txt".into()));
+    assert_eq!(f.handle(Key::Char(b'h')), Act::EditHex("/docs/a.txt".into()));
+    assert_eq!(f.handle(Key::Char(b't')), Act::EditText("/docs/a.txt".into()));
+    assert_eq!(f.handle(Key::Char(b'w')), Act::None, "only a picture is a wallpaper");
+    assert_eq!(f.handle(Key::Char(b'p')), Act::Paint(None), "paint on a blank canvas for a text file");
+    f.handle(Key::Down);
+    assert_eq!(f.handle(Key::Char(b'p')), Act::Paint(Some("/docs/b.bmp".into())));
+    assert_eq!(f.handle(Key::Char(b'w')), Act::Wallpaper("/docs/b.bmp".into()));
+    assert_eq!(f.handle(Key::Char(b'c')), Act::Menu(None));
+    assert_eq!(f.handle(Key::Combo { key: Named::Menu, mods: 0 }), Act::Menu(None));
+    assert_eq!(f.handle(Key::Combo { key: Named::F(10), mods: MOD_SHIFT }), Act::Menu(None));
+    assert_eq!(f.handle(Key::Char(b'r')), Act::Refresh);
+    assert_eq!(f.handle(Key::Ctrl(b'q')), Act::Close);
+    assert_eq!(f.handle(Key::Close), Act::Close);
+
+    // rename: asks on the status row, takes characters and Backspace, Esc and the same name
+    // change nothing
+    assert_eq!(f.handle(Key::Char(b'n')), Act::None);
+    assert_eq!(f.prompt, Some(Prompt::Rename { from: "b.bmp".into(), text: "b.bmp".into() }));
+    let (left, _) = f.status();
+    assert!(left.starts_with("Rename to: b.bmp"), "{left}");
+    f.handle(Key::Backspace);
+    f.handle(Key::Backspace);
+    f.handle(Key::Backspace);
+    f.handle(Key::Backspace);
+    f.handle(Key::Char(b'.'));
+    f.handle(Key::Char(b'x'));
+    assert_eq!(f.handle(Key::Enter), Act::Rename("/docs/b.bmp".into(), "/docs/b.x".into()));
+    assert!(f.prompt.is_none());
+    f.handle(Key::Char(b'n'));
+    assert_eq!(f.handle(Key::Enter), Act::None, "the same name: nothing to do");
+    f.handle(Key::Char(b'n'));
+    assert_eq!(f.handle(Key::Escape), Act::None);
+    assert!(f.prompt.is_none());
+    // a new folder
+    f.handle(Key::Char(b'k'));
+    assert_eq!(f.prompt, Some(Prompt::NewFolder { text: String::new() }));
+    assert_eq!(f.handle(Key::Enter), Act::None, "no name: nothing");
+    f.handle(Key::Char(b'k'));
+    for b in *b"new" {
+        f.handle(Key::Char(b));
+    }
+    assert_eq!(f.handle(Key::Enter), Act::Mkdir("/docs/new".into()));
+    // delete: y does it, n and Esc do not, other keys keep asking
+    f.handle(Key::Delete);
+    assert_eq!(f.prompt, Some(Prompt::Delete { name: "b.bmp".into(), dir: false, boot: false }));
+    assert_eq!(f.handle(Key::Char(b'x')), Act::None);
+    assert!(f.prompt.is_some(), "another key leaves the question open");
+    assert_eq!(f.handle(Key::Char(b'n')), Act::None);
+    assert!(f.prompt.is_none());
+    f.handle(Key::Delete);
+    assert_eq!(f.handle(Key::Char(b'y')), Act::Delete("/docs/b.bmp".into()));
+    f.handle(Key::Home);
+    f.handle(Key::Delete);
+    assert_eq!(f.prompt, Some(Prompt::Delete { name: "docs".into(), dir: true, boot: false }));
+    assert!(f.status().0.contains("and everything in it"));
+    f.handle(Key::Escape);
+    let mut sys = Files::new();
+    sys.set_size(80, 24);
+    sys.set_folder("/system", vec![entry("kernel.sys", FileType::Kernel, 1000)], None);
+    sys.handle(Key::Delete);
+    assert!(matches!(sys.prompt, Some(Prompt::Delete { boot: true, .. })), "the kernel file warns");
+
+    // the mouse: the path bar, rows, the scroll column
+    let f2 = window(list());
+    assert_eq!(f2.hit(0, 2), Hit::Back);
+    assert_eq!(f2.hit(0, 12), Hit::Up);
+    assert_eq!(f2.hit(0, 40), Hit::Nothing);
+    assert_eq!(f2.hit(1, 5), Hit::Nothing, "the header");
+    assert_eq!(f2.hit(2, 5), Hit::Row(0));
+    assert_eq!(f2.hit(6, 5), Hit::Row(4));
+    assert_eq!(f2.hit(7, 5), Hit::Nothing, "below the last entry");
+    assert_eq!(f2.hit(23, 5), Hit::Nothing, "the status row");
+    assert_eq!(f2.hit(2, 79), Hit::ScrollUp);
+    assert_eq!(f2.hit(22, 79), Hit::ScrollDown);
+    assert_eq!(f2.hit(10, 79), Hit::Nothing, "the thumb fills the track when everything shows");
+    let mut f3 = window(list());
+    assert_eq!(press(&mut f3, 4, 10, Button::Left, 100), Act::None);
+    assert_eq!(f3.sel, 2, "a click chooses");
+    assert_eq!(press(&mut f3, 4, 10, Button::Left, 110), Act::Open("/docs/a.txt".into()), "a double click opens");
+    assert_eq!(press(&mut f3, 4, 10, Button::Left, 1000), Act::None, "a slow second click does not");
+    assert_eq!(press(&mut f3, 3, 10, Button::Right, 1010), Act::Menu(Some((3, 10))));
+    assert_eq!(f3.sel, 1, "a right click chooses too");
+    assert_eq!(press(&mut f3, 12, 10, Button::Right, 1020), Act::None, "no menu on empty space");
+    f3.back.push(("/".into(), "docs".into()));
+    assert_eq!(press(&mut f3, 0, 2, Button::Left, 2000), Act::Back("/".into(), "docs".into()));
+    assert_eq!(press(&mut f3, 0, 12, Button::Left, 3000), Act::Enter("/".into()));
+
+    // many entries: the list scrolls with the chosen row, the thumb moves
+    let many: Vec<Entry> = (0..100).map(|i| entry(&alloc::format!("f{i:03}"), FileType::Text, 10)).collect();
+    let mut f4 = window(many);
+    f4.handle(Key::End);
+    assert_eq!((f4.sel, f4.top), (99, 79));
+    assert_eq!(f4.hit(2 + 20, 5), Hit::Row(99));
+    assert_eq!(f4.hit(5, 79), Hit::Track(-1), "above the thumb, which is at the bottom");
+    assert_eq!(f4.hit(21, 79), Hit::Nothing, "on the thumb");
+    f4.handle(Key::Home);
+    assert_eq!((f4.sel, f4.top), (0, 0));
+    assert_eq!(press(&mut f4, 15, 79, Button::Left, 10), Act::None);
+    assert_eq!(f4.top, 20, "a click in the track below the thumb scrolls a page");
+    assert!(f4.sel >= f4.top, "and the chosen row stays on the screen");
+    f4.mouse(mouse::Event { action: mouse::Action::Wheel(-1), x: 40, y: 100, dx: 0, dy: 0, buttons: 0 }, (8, 16), 20);
+    assert_eq!(f4.top, 17, "the wheel scrolls three rows");
+
+    // the text of the rows
+    let looks = Looks { bar: 0x70, content: 0x07, selected: 0x4F, dim: 0x78 };
+    let mut f5 = window(list());
+    f5.free = Some(5 * 1024 * 1024);
+    let row = |f: &Files, r: usize| f.cells(r, &looks);
+    assert!((0..24).all(|r| row(&f5, r).len() == 80));
+    assert!(text(&row(&f5, 0)).starts_with("[<- Back] [^ Up] /docs"));
+    assert_eq!(row(&f5, 0)[0] >> 8, 0x78, "Back is dim: nothing to go back to");
+    assert_eq!(row(&f5, 0)[10] >> 8, 0x70, "Up works in /docs");
+    let header = text(&row(&f5, 1));
+    assert_eq!((&header[3..7], &header[58..62], &header[75..79]), ("Name", "Type", "Size"));
+    let first = row(&f5, 2);
+    assert_eq!((&text(&first)[3..7], &text(&first)[58..64]), ("docs", "Folder"));
+    assert_eq!(first[5] >> 8, 0x4F, "the chosen row");
+    assert_eq!(row(&f5, 3)[5] >> 8, 0x07);
+    assert_eq!(&text(&row(&f5, 4))[74..79], "300 B");
+    assert_eq!(text(&row(&f5, 2))[69..79].trim(), "", "a folder has no size");
+    assert!(text(&row(&f5, 7))[..79].trim().is_empty(), "below the entries: blank");
+    assert_eq!((row(&f5, 2)[79] & 0xFF, row(&f5, 22)[79] & 0xFF, row(&f5, 10)[79] & 0xFF), (0x1E, 0x1F, 0xDB));
+    let status = row(&f5, 23);
+    assert!(text(&status).starts_with(" 5 items"), "{}", text(&status));
+    assert!(text(&status).trim_end().ends_with("Free: 5.0 MiB"));
+    // a chosen name too long for its column goes on the status row
+    let mut f6 = Files::new();
+    f6.set_size(30, 12);
+    f6.set_folder("/", vec![entry("a-very-long-file-name-indeed.txt", FileType::Text, 5)], None);
+    assert!(f6.status().0.contains("a-very-long-file-name-indeed.txt"), "{}", f6.status().0);
+    assert_eq!(f6.cells(2, &looks).len(), 30);
+    // small windows still lay out
+    for (c, r) in [(20, 6), (1, 1), (40, 12)] {
+        let mut s = window(list());
+        s.set_size(c, r);
+        for y in 0..r {
+            assert_eq!(s.cells(y, &looks).len(), c, "{c}x{r} row {y}");
+        }
+        let _ = (s.hit(0, 0), s.hit(r.saturating_sub(1), c.saturating_sub(1)));
+    }
+}
+
+/// The Files window against the disk: making, renaming and deleting a folder, going into a
+/// folder and back, a folder that cannot be read.
+#[cfg(feature = "qemu-test")]
+pub fn files_disk() {
+    let mut f = Files::new();
+    f.set_size(80, 24);
+    assert!(files::load(&mut f, "/", None));
+    assert!(f.entries.iter().any(|e| e.name == "docs" && e.is_dir()));
+    let first_file = f.entries.iter().position(|e| !e.is_dir()).unwrap_or(f.entries.len());
+    assert!(f.entries[first_file..].iter().all(|e| !e.is_dir()), "folders come first");
+    let exists = |p: &str| crate::fs::with(|fs| fs.stat(p)).is_ok();
+
+    assert!(!files::apply(&mut f, Act::Mkdir("/ftest".into())));
+    assert!(exists("/ftest"));
+    assert_eq!(f.selected().map(|e| e.name.as_str()), Some("ftest"), "the new folder is chosen");
+    assert!(!files::apply(&mut f, Act::Rename("/ftest".into(), "/ftest2".into())));
+    assert!(!exists("/ftest") && exists("/ftest2"));
+    assert_eq!(f.selected().map(|e| e.name.as_str()), Some("ftest2"));
+    // renaming is `mv`: into a folder that exists moves it there
+    assert!(!files::apply(&mut f, Act::Mkdir("/ftest3".into())));
+    assert!(!files::apply(&mut f, Act::Rename("/ftest2".into(), "/ftest3".into())));
+    assert!(exists("/ftest3/ftest2"), "moved into the folder");
+    // making what exists says so
+    assert!(!files::apply(&mut f, Act::Mkdir("/docs".into())));
+    assert!(f.message.contains("/docs"), "{}", f.message);
+    // into a folder, and Back
+    assert!(!files::apply(&mut f, Act::Enter("/ftest3".into())));
+    assert_eq!((f.cwd.as_str(), f.back.len()), ("/ftest3", 1));
+    assert_eq!(f.entries.len(), 1);
+    let (path, name) = f.back.pop().unwrap();
+    assert!(!files::apply(&mut f, Act::Back(path, name)));
+    assert_eq!(f.cwd, "/");
+    assert!(!files::apply(&mut f, Act::Enter("/no-such-folder".into())));
+    assert_eq!(f.cwd, "/", "a folder that cannot be read leaves the window where it was");
+    assert!(f.message.contains("/no-such-folder"), "{}", f.message);
+    // delete takes a folder and what is in it
+    assert!(!files::apply(&mut f, Act::Delete("/ftest3".into())));
+    assert!(!exists("/ftest3") && !exists("/ftest3/ftest2"));
+    assert!(!f.entries.iter().any(|e| e.name == "ftest3"));
+}

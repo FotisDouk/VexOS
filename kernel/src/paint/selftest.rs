@@ -1719,3 +1719,25 @@ pub fn redraw_spans() {
     let (c0, _) = changed_span(&before, &after).expect("x:y changed");
     assert!(c0 >= p.panel_col(), "only the panel part of the x:y row changes in graphics modes");
 }
+
+/// Paint's panel and gview's status bar in the windows the desktop gives them: the opening
+/// sizes, a small window and the smallest, with the pixel cell sizes the scales give.
+pub fn in_windows() {
+    use crate::desktop::launch::{PAINT_GRID, VIEWER_GRID};
+    for (cols, rows) in [PAINT_GRID, (60, 20), (40, 12), (120, 40)] {
+        for cell in [(8, 16), (16, 32), (24, 48)] {
+            let mut p = paint_on(64, 40);
+            p.set_screen(cols, rows, true, cell);
+            assert!(!p.too_small(), "{cols}x{rows} at {cell:?}");
+            assert_eq!(p.panel_col(), cols - layout::PANEL_W, "{cols}x{rows}");
+            assert_eq!(p.work_rows(), rows - 1, "{cols}x{rows}: all rows but the status row");
+            assert!(p.table().len() >= p.work_rows().min(layout::panel_rows(rows).len()), "{cols}x{rows}");
+        }
+    }
+    // the picture's own window: the bar text always fits the width
+    let info = crate::viewer::BarInfo { name: "colors.bmp", size: (64, 40), pos: Some((1, 2)), shrunk: None, fitted: true, zoom: 100, pixel: true, fallback: false };
+    for width in [VIEWER_GRID.0, 60, 40, 20] {
+        let text = crate::viewer::bar_text(&info, width);
+        assert!(text.len() <= width, "{width}: {text}");
+    }
+}

@@ -9,9 +9,8 @@ clear the screen. They open any file by its content (it must start with
 same in a new task (desktop.txt). On the windowed desktop 'gview' and
 'paint' typed in a terminal open a window of their own and the prompt
 comes back at once (errors still show in the terminal); 'view' stays
-inside the terminal's window. Until windows get real pixels, gview's
-window shows the character view, like 'view', without the text-mode
-note.
+inside the terminal's window. In a window 'gview' draws real pixels, as in
+a graphics mode, at any text size (images.txt, "On the desktop").
 A third command, paint, draws and edits pictures; it is described last.
 
 view                                    a picture drawn with characters
@@ -107,8 +106,8 @@ the shell comes back at once:
 (and the other messages of 'view' for a file that cannot be opened).
 On the desktop it is a task of its own, started by the Paint icon, by P
 on the home screen (on the chosen picture), or from a terminal; on the
-windowed desktop it opens in a window of its own (its text-mode form
-until windows get real pixels), and closing the window is Ctrl-Q.
+windowed desktop it opens in a window of its own with real pixels (87x28
+text cells to start with, resizable), and closing the window is Ctrl-Q.
 A picture takes 4 bytes per pixel while it is open (4096x4096: 64 MB),
 and opening or saving needs the file's size again in memory for a moment;
 a 24-bit file is 3 bytes per pixel plus 54, and saving needs that much

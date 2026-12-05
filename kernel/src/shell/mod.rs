@@ -599,7 +599,7 @@ impl Shell {
 
     /// Finds the file a command name refers to: `name` as a path, then `name` with `.vex`, `.v`
     /// and `.asm` added, first in the current directory and then in `/programs`.
-    pub(super) fn find_runnable(&self, name: &str) -> Option<String> {
+    pub(crate) fn find_runnable(&self, name: &str) -> Option<String> {
         let runnable = |path: &str| {
             fs::with(|fs| fs.stat(path))
                 .is_ok_and(|info| !info.is_dir && info.file_type().is_runnable())

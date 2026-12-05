@@ -290,6 +290,7 @@ impl Manager {
                 self.desk.focus(Some(id));
             }
             Request::Leave => self.ask_leave(),
+            Request::FilesMenu(slot, x, y, flags) => self.ui.files_menu(&mut self.desk, slot, x, y, flags),
         }
     }
 
@@ -349,7 +350,8 @@ impl Manager {
             (Command::FullScreen, Some(id)) => self.desk.toggle_place(id, Placement::FullScreen),
             (Command::StartMenu, _) => self.ui.toggle_start(&mut self.desk, true),
             (Command::WindowMenu, Some(id)) => self.ui.open_menu(&mut self.desk, id, None),
-            // Task View, the Run box, the Task Manager and the desktops come with later
+            (Command::Run, _) => self.ui.toggle_run(&mut self.desk),
+            // Task View, the Task Manager and the desktops come with later
             // milestones.
             _ => {}
         }
@@ -686,6 +688,8 @@ impl Manager {
             console::set_new_grid(cols, rows);
         }
         self.fb = fb;
+        // pixel layers follow the new cell size or colors (the apps draw their pixels again)
+        console::fit_surfaces();
         self.desk.damage_all();
     }
 
@@ -740,6 +744,11 @@ impl Manager {
             }
             let (slot, client, old) = (w.slot, w.frame(&m).client, w.cursor);
             let desk = &mut self.desk;
+            if console::has_surface(slot) {
+                // A pixel window: its layer takes the cells, and says what changed in it.
+                console::sync_pixels(slot, |x, y, w, h| desk.damage(Rect::new(client.x + x, client.y + y, w, h)));
+                continue;
+            }
             let cursor = console::take_damage(slot, |row, c0, c1| {
                 desk.damage(Rect::new(client.x + c0 as i32 * cw, client.y + row as i32 * ch, (c1 - c0) as i32 * cw, ch));
             });

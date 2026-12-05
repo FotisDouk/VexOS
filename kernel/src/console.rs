@@ -22,6 +22,7 @@ use crate::sync::SpinLock;
 use crate::task::{self, MAX_TASKS};
 use crate::theme::{self, Item};
 use crate::vga::{self, Color, Screen, DEFAULT_ATTR};
+use crate::wm::surface::Surface;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -57,6 +58,9 @@ struct Console {
     windowed: bool,
     /// On the windowed desktop: the size of screens made from now on (a new window's).
     new_grid: (usize, usize),
+    /// On the windowed desktop: the pixel layers of the windows that draw pixels (`has_pixels`),
+    /// by task slot.
+    surfaces: [Option<Box<Surface>>; MAX_TASKS],
 }
 
 fn screen_of<'a>(boot: &'a mut Screen, screens: &'a mut [Option<Box<Screen>>], slot: usize) -> Option<&'a mut Screen> {
@@ -163,7 +167,10 @@ impl Console {
 
     /// Puts screen `slot` on the display, and with `serial` repaints the serial terminal too.
     fn show_on(&mut self, slot: usize, serial: bool) {
-        SHOWS.fetch_add(1, Ordering::AcqRel);
+        // A window's pixel layer keeps its pixels whatever is shown: nothing draws over them.
+        if !self.windowed {
+            SHOWS.fetch_add(1, Ordering::AcqRel);
+        }
         let old = self.visible;
         self.visible = slot;
         let desktop = self.desktop;
@@ -245,6 +252,7 @@ static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     bar: Vec::new(),
     windowed: false,
     new_grid: (80, 25),
+    surfaces: [const { None }; MAX_TASKS],
 });
 
 pub fn init() {
@@ -387,6 +395,15 @@ pub fn draw_cells_at(row: usize, col: usize, cells: &[u16]) {
     }
 }
 
+/// Marks cells of the current task's screen as changed, so that in a window with a pixel layer
+/// they are drawn again over the pixels an app put on them.
+pub fn touch_cells(row: usize, start: usize, end: usize) {
+    let mut console = CONSOLE.lock();
+    if let (Some(screen), _, _, _) = console.current() {
+        screen.touch_cells(row, start, end);
+    }
+}
+
 /// Places the cursor (screen and serial terminal) for full-screen programs.
 pub fn place_cursor(row: usize, col: usize) {
     let mut console = CONSOLE.lock();
@@ -454,9 +471,14 @@ pub fn area_px() -> (usize, usize) {
     display::area_px()
 }
 
-/// True if the current task's view can show real pixels (`draw_pixels`).
+/// True if the current task's view can show real pixels (`draw_pixels`). In a window of the
+/// windowed desktop this makes the window's pixel layer if it has none yet (false if the heap
+/// cannot hold it: the app then uses its character form).
 pub fn has_pixels() -> bool {
-    !is_windowed() && display::is_graphics()
+    if is_windowed() {
+        return ensure_surface(task::current());
+    }
+    display::is_graphics()
 }
 
 /// See `SHOWS`: pixel-drawing tasks wait for this to change (with `display::generation`) and
@@ -467,9 +489,13 @@ pub fn shows() -> u64 {
 
 /// Graphics modes: draws a row of 0x00RRGGBB pixels at (x, y) in area pixels (see
 /// `display::draw_pixels`), if the current task's screen is the one shown. Returns false (and
-/// draws nothing) otherwise, or in text mode or a window; the task draws again when `shows()`
-/// moves.
+/// draws nothing) otherwise, or in text mode; the task draws again when `shows()` moves. In a
+/// window (after `has_pixels`) the pixels go into its pixel layer, in client pixels, whether it
+/// is shown or not, over the cells written so far.
 pub fn draw_pixels(x: usize, y: usize, rgb: &[u32]) -> bool {
+    if is_windowed() {
+        return window_pixels(|s| s.put(x, y, rgb));
+    }
     let console = CONSOLE.lock();
     if console.windowed || console.visible != task::current() || !display::is_graphics() {
         return false;
@@ -481,6 +507,14 @@ pub fn draw_pixels(x: usize, y: usize, rgb: &[u32]) -> bool {
 
 /// Like `draw_pixels`, for a rectangle of one color.
 pub fn fill_pixels(x: usize, y: usize, w: usize, h: usize, rgb: u32) -> bool {
+    if is_windowed() {
+        for line in y..y.saturating_add(h) {
+            if !window_pixels(|s| s.fill(x, line, w, 1, rgb)) {
+                return false;
+            }
+        }
+        return true;
+    }
     for line in y..y.saturating_add(h) {
         let console = CONSOLE.lock();
         if console.windowed || console.visible != task::current() || !display::is_graphics() {
@@ -490,6 +524,21 @@ pub fn fill_pixels(x: usize, y: usize, w: usize, h: usize, rgb: u32) -> bool {
         drop(console);
     }
     true
+}
+
+/// The current task's window's pixel layer: the cells written so far are drawn into it first, so
+/// that what `f` draws lands over them. False if the window has no layer.
+fn window_pixels(f: impl FnOnce(&mut Surface)) -> bool {
+    let slot = task::current();
+    sync_slot(slot);
+    let mut console = CONSOLE.lock();
+    match console.surfaces.get_mut(slot).and_then(|s| s.as_deref_mut()) {
+        Some(surface) => {
+            f(surface);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The taskbar's row under the desktop (the display's last row).
@@ -594,7 +643,9 @@ pub fn remove_screen(slot: usize) {
         if console.visible == slot {
             console.show(task::BOOT);
         }
-        console.screens.get_mut(slot).and_then(Option::take)
+        let screen = console.screens.get_mut(slot).and_then(Option::take);
+        let layer = console.surfaces.get_mut(slot).and_then(Option::take);
+        (screen, layer)
     };
     drop(old);
 }
@@ -796,6 +847,10 @@ pub fn set_windowed(on: bool, new_grid: (usize, usize), show: usize) {
         let _ = console.serial.write_str("\x1b[r");
         console.show_on(show, true);
     } else {
+        // The pixel layers go with the windows.
+        for layer in console.surfaces.iter_mut() {
+            *layer = None;
+        }
         console.fit_screens();
         console.show_on(show, true);
     }
@@ -826,6 +881,8 @@ pub fn resize_screen(slot: usize, cols: usize, rows: usize) -> bool {
         // The serial terminal shows the new layout.
         console.show_on(slot, true);
     }
+    drop(console);
+    fit_surface(slot);
     true
 }
 
@@ -848,6 +905,124 @@ pub fn take_damage(slot: usize, f: impl FnMut(usize, usize, usize)) -> Option<(u
 /// many there were (0 if no such screen or row).
 pub fn copy_cells(slot: usize, row: usize, col: usize, out: &mut [u16]) -> usize {
     CONSOLE.lock().current_or(slot).map_or(0, |s| s.copy_cells(row, col, out))
+}
+
+// --- Pixel layers (`wm/surface.rs`) ---
+
+/// Makes sure task `slot`'s window has a pixel layer of its screen's size. False if there is no
+/// such screen or the heap cannot hold the layer.
+fn ensure_surface(slot: usize) -> bool {
+    let (grid, have) = {
+        let mut console = CONSOLE.lock();
+        let have = console.surfaces.get(slot).is_some_and(|s| s.is_some());
+        let Some(screen) = console.current_or(slot) else { return false };
+        (screen.grid(), have)
+    };
+    if have {
+        return true;
+    }
+    // Made with no lock held: it may be megabytes.
+    let Some(surface) = Surface::new(grid.0, grid.1, display::cell_px()) else { return false };
+    let mut console = CONSOLE.lock();
+    if !console.windowed || slot >= MAX_TASKS {
+        return false;
+    }
+    let Some(screen) = console.current_or(slot) else { return false };
+    if screen.grid() != grid {
+        // Resized meanwhile: `resize_screen` makes it again.
+        return false;
+    }
+    screen.mark_all_dirty();
+    console.surfaces[slot] = Some(Box::new(surface));
+    true
+}
+
+/// Draws the cells that changed on task `slot`'s screen into its pixel layer, a row at a time (no
+/// lock is held for longer than one row).
+fn sync_slot(slot: usize) {
+    let mut buf = [0u16; display::MAX_COLS];
+    let mut row = 0;
+    loop {
+        let mut console = CONSOLE.lock();
+        let Console { boot, screens, surfaces, .. } = &mut *console;
+        let Some(screen) = screen_of(boot, screens, slot) else { return };
+        let Some(surface) = surfaces.get_mut(slot).and_then(|s| s.as_deref_mut()) else { return };
+        if row >= screen.rows() {
+            return;
+        }
+        if let Some((c0, c1)) = screen.take_damage_row(row) {
+            let n = screen.copy_cells(row, c0, &mut buf[..(c1 - c0).min(display::MAX_COLS)]);
+            surface.draw_cells(row, c0, &buf[..n]);
+        }
+        row += 1;
+    }
+}
+
+/// True if task `slot`'s window has a pixel layer.
+pub fn has_surface(slot: usize) -> bool {
+    CONSOLE.lock().surfaces.get(slot).is_some_and(|s| s.is_some())
+}
+
+/// Brings task `slot`'s pixel layer up to date with its screen's cells and hands what changed in
+/// it, as a rectangle (x, y, width, height) of client pixels, to `f`.
+pub fn sync_pixels(slot: usize, f: impl FnOnce(i32, i32, i32, i32)) {
+    sync_slot(slot);
+    let dirty = {
+        let mut console = CONSOLE.lock();
+        console.surfaces.get_mut(slot).and_then(|s| s.as_deref_mut()).map(|s| s.take_dirty())
+    };
+    if let Some(r) = dirty.filter(|r| !r.is_empty()) {
+        f(r.x, r.y, r.w, r.h);
+    }
+}
+
+/// Copies pixels of row `y` of task `slot`'s pixel layer, from column `x`, into `out`. Returns how
+/// many there were (0 if the window has no layer).
+pub fn copy_pixels(slot: usize, x: usize, y: usize, out: &mut [u32]) -> usize {
+    CONSOLE.lock().surfaces.get(slot).and_then(|s| s.as_deref()).map_or(0, |s| s.copy_row(x, y, out))
+}
+
+/// The size of task `slot`'s pixel layer, if it has one.
+#[cfg_attr(not(feature = "qemu-test"), allow(dead_code))]
+pub fn surface_size(slot: usize) -> Option<(usize, usize)> {
+    CONSOLE.lock().surfaces.get(slot).and_then(|s| s.as_deref()).map(|s| (s.w, s.h))
+}
+
+/// Makes task `slot`'s pixel layer again if its screen or the cell size changed (or the display
+/// or theme did: the layer holds the colors it was made with). Its cells are drawn into the new
+/// layer, its pixels are lost: the app draws them again, as after any change of `generation`.
+/// Without room for the layer the window goes back to cells.
+pub fn fit_surface(slot: usize) {
+    let (grid, made) = {
+        let mut console = CONSOLE.lock();
+        let made = console.surfaces.get(slot).and_then(|s| s.as_deref()).map(|s| (s.w, s.h, s.made_for));
+        let Some(made) = made else { return };
+        let Some(screen) = console.current_or(slot) else { return };
+        (screen.grid(), made)
+    };
+    let cell = display::cell_px();
+    if (grid.0 * cell.0, grid.1 * cell.1, display::generation()) == made {
+        return;
+    }
+    let new = Surface::new(grid.0, grid.1, cell);
+    let old = {
+        let mut console = CONSOLE.lock();
+        if !console.windowed {
+            return;
+        }
+        if let Some(screen) = console.current_or(slot) {
+            screen.mark_all_dirty();
+        }
+        core::mem::replace(&mut console.surfaces[slot], new.map(Box::new))
+    };
+    drop(old);
+}
+
+/// `fit_surface` for every window that has a layer.
+pub fn fit_surfaces() {
+    for slot in 0..MAX_TASKS {
+        fit_surface(slot);
+    }
 }
 
 #[doc(hidden)]

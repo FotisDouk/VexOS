@@ -19,13 +19,15 @@
 //! (`wm::selftest::compose` checks for leftovers). Things open through `desktop::launch`.
 
 use super::compose::Target;
+use super::context::{self, Act as CtxAct, Kind as CtxKind};
 use super::geom::{self, Frame, Metrics, Part, Placement, BOTTOM, RIGHT};
 use super::icons::{self, Icons};
 use super::wallpaper::{self as picture, Prepared};
+use super::runbox::{self, RunBox};
 use super::{Command, Desk, Window};
 use crate::desktop::home::{Action as IconAction, DESKTOP_DIR};
 use crate::desktop::launch::{self, Launch};
-use crate::input::{Key, Named};
+use crate::input::{self, Key, Named, MOD_SHIFT};
 use crate::mouse::{self, Button as MouseButton};
 use crate::shell::CmdError;
 use crate::theme;
@@ -33,7 +35,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use gfx::ui::window::{self as chrome, Button as ButtonLook, Chrome};
-use gfx::ui::{deskicon, dialog, menu, startmenu, switcher, taskbar, wallpaper, Look, Scale, UiText};
+use gfx::ui::{bevel, deskicon, dialog, focus_ring, menu, startmenu, switcher, taskbar, wallpaper, Edge, Look, Scale, UiText, Weight};
 use gfx::uifont::{UiFont, UI_FONT_DATA};
 use gfx::{Canvas, Font, Rect};
 use kfs::FileType;
@@ -69,6 +71,8 @@ pub enum Hit {
     Away,
     /// A desktop icon.
     Icon(usize),
+    /// A row of a context menu.
+    CtxRow(usize),
 }
 
 /// What a click on the desktop's controls asks the manager to do.
@@ -137,6 +141,38 @@ pub struct WinMenu {
     pub focused: Option<usize>,
 }
 
+/// What a context menu is about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CtxTarget {
+    /// A desktop icon.
+    Icon(usize),
+    Wallpaper,
+    /// An entry of the Files window of this task slot (its picks go to it as keys).
+    Files(usize),
+}
+
+/// The open context menu.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Ctx {
+    pub target: CtxTarget,
+    pub rows: Vec<context::Row>,
+    pub rect: Rect,
+    pub focused: Option<usize>,
+}
+
+/// The Run box's parts, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RunLayout {
+    pub outer: Rect,
+    pub client: Rect,
+    pub label: Rect,
+    pub field: Rect,
+    pub message: Rect,
+    pub ok: Rect,
+    pub cancel: Rect,
+    pub close: Rect,
+}
+
 /// Moving (or sizing) a window by keys: the ring shows where it goes, Enter puts it there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct KeyMove {
@@ -199,6 +235,10 @@ pub struct Ui {
     /// The Programs list: (name shown, path).
     pub programs: Vec<(String, String)>,
     pub menu: Option<WinMenu>,
+    pub ctx: Option<Ctx>,
+    /// The Run box, and the lines it ran (kept while the desktop runs).
+    pub run: Option<RunBox>,
+    pub run_history: Vec<String>,
     pub keymove: Option<KeyMove>,
     /// A title bar is dragged to an edge: where the window would go.
     pub snap: Option<(Placement, Rect)>,
@@ -313,6 +353,9 @@ impl Ui {
             start: None,
             programs: Vec::new(),
             menu: None,
+            ctx: None,
+            run: None,
+            run_history: Vec::new(),
             keymove: None,
             snap: None,
             hover: None,
@@ -342,7 +385,7 @@ impl Ui {
 
     /// Something of the desktop's own has the keyboard: every key goes to the manager.
     pub fn modal(&self) -> bool {
-        self.question.is_some() || self.switcher.is_some() || self.start.is_some() || self.menu.is_some() || self.keymove.is_some()
+        self.question.is_some() || self.switcher.is_some() || self.start.is_some() || self.menu.is_some() || self.ctx.is_some() || self.run.is_some() || self.keymove.is_some()
     }
 
     fn set_modal(&self) {
@@ -428,6 +471,30 @@ impl Ui {
     pub fn dialog(&self, desk: &Desk) -> dialog::Layout {
         let s = scale(desk);
         dialog::Layout::new(desk.m.work(), s, &self.text(s, None))
+    }
+
+    /// The Run box: 400 x 136 u, centred in the work area.
+    pub fn run_layout(&self, desk: &Desk) -> RunLayout {
+        use gfx::ui::window::{self as w, Frame};
+        let s = scale(desk);
+        let work = desk.m.work();
+        let (width, height) = (s.px(400), s.px(136));
+        let outer = Rect::new(work.x + (work.w - width) / 2, work.y + (work.h - height) / 2, width, height);
+        let p = w::parts(outer, s, Frame::Normal);
+        let c = p.client;
+        let (bw, bh) = (s.px(80), s.px(28));
+        let cancel = Rect::new(c.right() as i32 - s.px(16) - bw, c.y + s.px(72), bw, bh);
+        let ok = Rect::new(cancel.x - s.px(8) - bw, cancel.y, bw, bh);
+        RunLayout {
+            outer,
+            client: c,
+            label: Rect::new(c.x + s.px(16), c.y + s.px(8), c.w - s.px(32), s.px(16)),
+            field: Rect::new(c.x + s.px(16), c.y + s.px(28), c.w - s.px(32), s.px(24)),
+            message: Rect::new(c.x + s.px(16), c.y + s.px(54), c.w - s.px(32), s.px(16)),
+            ok,
+            cancel,
+            close: p.close,
+        }
     }
 
     pub fn switcher_layout(&self, desk: &Desk) -> Option<switcher::Layout> {
@@ -574,6 +641,12 @@ impl Ui {
                 menu::draw(c, look, &text, s, mv(wm.rect), &Self::menu_entries(win), wm.focused);
             }
         }
+        if let Some(cm) = &self.ctx {
+            menu::draw(c, look, &text, s, mv(cm.rect), &context::entries(&cm.rows), cm.focused);
+        }
+        if let Some(run) = &self.run {
+            self.draw_run(c, desk, &text, run, ox, oy);
+        }
         if let Some(st) = &self.start {
             startmenu::draw(c, look, &text, s, mv(self.start_rect(desk)), &startmenu::M1_ROWS, st.first, st.focused);
             if let Some(focused) = st.flyout {
@@ -595,6 +668,49 @@ impl Ui {
             let d = self.dialog(desk);
             let d = dialog::Layout { outer: mv(d.outer), client: mv(d.client), yes: mv(d.yes), no: mv(d.no), close: mv(d.close) };
             dialog::draw(c, look, &text, s, &d, OWNER, q.text.as_bytes(), q.yes, ButtonLook::Normal);
+        }
+    }
+
+    fn draw_run(&self, c: &mut Canvas, desk: &Desk, text: &UiText, run: &RunBox, ox: i32, oy: i32) {
+        use gfx::ui::window::{self as w, Frame};
+        let (look, s) = (&self.look, scale(desk));
+        let l = self.run_layout(desk);
+        let mv = |r: Rect| r.translate(-ox, -oy);
+        gfx::ui::shadow(c, look, s, mv(l.outer));
+        let chrome = Chrome {
+            title: b"Run",
+            icon: gfx::ui::Icon::TERMINAL,
+            active: true,
+            frame: Frame::Normal,
+            buttons: [ButtonLook::Normal, ButtonLook::Normal, ButtonLook::Normal],
+            ring: false,
+            close_only: true,
+        };
+        w::draw(c, look, text, s, mv(l.outer), &chrome);
+        c.fill_rect(mv(l.client), look.window.bg);
+        text.draw_fit(c, Weight::Regular, l.label.x - ox, l.label.y - oy, l.label.w, b"Type a program or file name:", look.window.fg);
+        let field = mv(l.field);
+        let inner = bevel(c, look, s, field, look.content.bg, Some(look.window_border), Edge::Sunken);
+        // the end of the line shows when it is longer than the field
+        let room = (inner.w - s.px(12)).max(0);
+        let line = run.text.as_bytes();
+        let start = (0..=line.len()).find(|&i| text.width(Weight::Regular, &line[i..]) <= room).unwrap_or(line.len());
+        let x = inner.x + s.px(6);
+        let top = inner.y + (inner.h - text.line()) / 2;
+        let w_text = text.draw(c, Weight::Regular, x, top, &line[start..], look.content.fg);
+        if run.focus == runbox::Focus::Field {
+            c.fill_rect(Rect::new(x + w_text, top, s.px(1).max(1), text.line()), look.content.fg);
+        }
+        if !run.message.is_empty() {
+            text.draw_fit(c, Weight::Regular, l.message.x - ox, l.message.y - oy, l.message.w, run.message.as_bytes(), look.window.fg);
+        }
+        for (r, label, bold, which) in [(l.ok, &b"OK"[..], true, runbox::Focus::Ok), (l.cancel, &b"Cancel"[..], false, runbox::Focus::Cancel)] {
+            let r = mv(r);
+            bevel(c, look, s, r, look.window.bg, Some(look.window_border), Edge::Raised);
+            text.draw_centered(c, if bold { Weight::Bold } else { Weight::Regular }, r, label, look.window.fg);
+            if run.focus == which {
+                focus_ring(c, look, s, r);
+            }
         }
     }
 
@@ -655,6 +771,24 @@ impl Ui {
             if l.panel.contains(x, y) {
                 return Some(Hit::Menu);
             }
+        }
+        if self.run.is_some() {
+            let l = self.run_layout(desk);
+            return Some(if l.ok.contains(x, y) {
+                Hit::Yes
+            } else if l.cancel.contains(x, y) || l.close.contains(x, y) {
+                Hit::No
+            } else if l.outer.contains(x, y) {
+                Hit::Menu
+            } else {
+                Hit::Away
+            });
+        }
+        if let Some(cm) = &self.ctx {
+            if cm.rect.contains(x, y) {
+                return Some(menu::row_at(cm.rect, s, &context::entries(&cm.rows), x, y).map_or(Hit::Menu, Hit::CtxRow));
+            }
+            return Some(Hit::Away);
         }
         if let Some(wm) = &self.menu {
             if let Some(win) = desk.get(wm.id) {
@@ -731,8 +865,18 @@ impl Ui {
                 desk.damage(Self::bar(&desk.m));
                 Action::None
             }
+            (Hit::Yes, Left) if self.run.is_some() => {
+                let line = self.run.as_ref().map(|r| r.text.trim().into()).unwrap_or_default();
+                self.run_go(desk, line);
+                Action::None
+            }
+            (Hit::No, Left) if self.run.is_some() => {
+                self.close_run(desk);
+                Action::None
+            }
             (Hit::Yes, Left) => Action::Answer(true),
             (Hit::No, Left) => Action::Answer(false),
+            (Hit::CtxRow(i), Left) => self.ctx_pick(desk, i),
             (Hit::Switcher(i), Left) => {
                 let chosen = self.switcher.as_ref().and_then(|(l, _)| l.get(i).copied());
                 self.set_switcher(desk, None);
@@ -748,6 +892,7 @@ impl Ui {
             (Hit::Flyout(i), Left) => self.program_pick(desk, i),
             (Hit::MenuRow(i), Left) => self.menu_pick(desk, i),
             (Hit::Away, _) => {
+                self.close_run(desk);
                 self.close_menus(desk);
                 self.end_keymove(desk);
                 Action::None
@@ -808,6 +953,15 @@ impl Ui {
                     }
                 }
             }
+            Some(Hit::CtxRow(i)) => {
+                if let Some(cm) = &mut self.ctx {
+                    if cm.focused != Some(i) {
+                        cm.focused = Some(i);
+                        let r = with_shadow(cm.rect, &desk.m);
+                        desk.damage(r);
+                    }
+                }
+            }
             Some(Hit::MenuRow(i)) => {
                 if let Some(wm) = &mut self.menu {
                     if wm.focused != Some(i) {
@@ -833,11 +987,13 @@ impl Ui {
                     self.open_menu(desk, id, None);
                 }
             }
-            mouse::Action::Down(MouseButton::Right) => {
-                if let Some((id, Part::Title | Part::Icon)) = win {
-                    self.open_menu(desk, id, Some((x, y)));
-                }
-            }
+            mouse::Action::Down(MouseButton::Right) => match (ui, win) {
+                (Some(Hit::Icon(i)), _) => self.open_icon_menu(desk, i, Some((x, y))),
+                (_, Some((id, Part::Title | Part::Icon))) => self.open_menu(desk, id, Some((x, y))),
+                // the wallpaper
+                (None, None) => self.open_ctx(desk, CtxKind::Wallpaper, CtxTarget::Wallpaper, x, y, false),
+                _ => {}
+            },
             mouse::Action::Move => {
                 if let Some(Held::Ui(Hit::Icon(_))) = held {
                     let before = self.icons.drag;
@@ -958,6 +1114,12 @@ impl Ui {
             self.keymove_key(desk, key);
             return Some(Action::None);
         }
+        if self.run.is_some() {
+            return Some(self.run_key(desk, key));
+        }
+        if self.ctx.is_some() {
+            return self.ctx_key(desk, key);
+        }
         if self.menu.is_some() {
             return self.menu_key(desk, key);
         }
@@ -987,6 +1149,18 @@ impl Ui {
 
     /// A key while the icons have the keyboard (no window focused).
     pub fn desktop_key(&mut self, desk: &mut Desk, key: Key) {
+        if !self.icons.is_moving() {
+            match key {
+                // C, the Menu key and Shift+F10: the chosen icon's menu; W: the wallpaper's
+                Key::Char(b'c' | b'C') | Key::Combo { key: Named::Menu, .. } => return self.open_icon_menu(desk, self.icons.selected, None),
+                Key::Combo { key: Named::F(10), mods } if mods == MOD_SHIFT => return self.open_icon_menu(desk, self.icons.selected, None),
+                Key::Char(b'w' | b'W') => {
+                    let at = desk.m.screen.x + desk.m.px(24);
+                    return self.open_ctx(desk, CtxKind::Wallpaper, CtxTarget::Wallpaper, at, desk.m.screen.y + desk.m.px(24), true);
+                }
+                _ => {}
+            }
+        }
         let (selected, old) = (self.icons.selected, self.icons.pos.clone());
         let (what, changed) = self.icons.key(key);
         if changed {
@@ -1136,6 +1310,9 @@ impl Ui {
         if let Some(wm) = self.menu.take() {
             desk.damage(with_shadow(wm.rect, &desk.m));
         }
+        if let Some(cm) = self.ctx.take() {
+            desk.damage(with_shadow(cm.rect, &desk.m));
+        }
         if self.start.is_some() {
             let r = self.start_bounds(desk);
             desk.damage(r);
@@ -1143,6 +1320,190 @@ impl Ui {
             self.start = None;
         }
         self.set_modal();
+    }
+
+    // --- Context menus ---
+
+    /// Opens a context menu with its corner at (`x`, `y`); `keys`: the first row is focused.
+    pub fn open_ctx(&mut self, desk: &mut Desk, kind: CtxKind, target: CtxTarget, x: i32, y: i32, keys: bool) {
+        self.close_menus(desk);
+        self.end_keymove(desk);
+        self.close_run(desk);
+        let s = scale(desk);
+        let rows = context::rows(kind);
+        let entries = context::entries(&rows);
+        let (w, h) = menu::size(&self.text(s, None), s, &entries);
+        let rect = menu::place(desk.m.screen, x, y, w, h);
+        let focused = if keys { menu::first(&entries) } else { None };
+        self.ctx = Some(Ctx { target, rows, rect, focused });
+        desk.damage(with_shadow(rect, &desk.m));
+        self.set_modal();
+    }
+
+    /// The menu of desktop icon `i`: choosing it first. `at`: the pointer, or under the icon.
+    pub fn open_icon_menu(&mut self, desk: &mut Desk, i: usize, at: Option<(i32, i32)>) {
+        use crate::desktop::home::Kind;
+        let Some(icon) = self.icons.list.get(i) else { return };
+        let (edit, bmp) = match icon.kind {
+            Kind::File(t) => (t != FileType::Dir, t == FileType::Image),
+            _ => (false, false),
+        };
+        let old = self.icons.selected;
+        self.icons.selected = i;
+        self.damage_icons(desk, &[old, i]);
+        desk.focus(None);
+        let (x, y) = at.or_else(|| self.icon_cell(desk, i).map(|c| (c.x + c.w / 2, c.y + c.h / 2))).unwrap_or((0, 0));
+        self.open_ctx(desk, CtxKind::Icon { edit, bmp }, CtxTarget::Icon(i), x, y, at.is_none());
+    }
+
+    /// A Files window asked for its menu at (`x`, `y`) in its client.
+    pub fn files_menu(&mut self, desk: &mut Desk, slot: usize, x: i32, y: i32, flags: u8) {
+        let Some(w) = desk.by_task(crate::task::id_of(slot)).and_then(|id| desk.get(id)) else { return };
+        let c = w.frame(&desk.m).client;
+        let (kind, keys) = context::files_kind(flags);
+        self.open_ctx(desk, kind, CtxTarget::Files(slot), c.x + x, c.y + y, keys);
+    }
+
+    fn ctx_key(&mut self, desk: &mut Desk, key: Key) -> Option<Action> {
+        let cm = self.ctx.clone()?;
+        let entries = context::entries(&cm.rows);
+        let focused = match key {
+            Key::Up => menu::step(&entries, cm.focused, false),
+            Key::Down => menu::step(&entries, cm.focused, true),
+            Key::Home => menu::first(&entries),
+            Key::End => menu::last(&entries),
+            Key::Enter => return Some(cm.focused.map_or(Action::None, |i| self.ctx_pick(desk, i))),
+            Key::Escape | Key::Close => {
+                self.close_menus(desk);
+                return Some(Action::None);
+            }
+            Key::Char(c) => match menu::by_key(&entries, c) {
+                Some(i) => return Some(self.ctx_pick(desk, i)),
+                None => cm.focused,
+            },
+            _ if super::command(key).is_some() => {
+                self.close_menus(desk);
+                return None;
+            }
+            _ => cm.focused,
+        };
+        if let Some(c) = &mut self.ctx {
+            c.focused = focused;
+        }
+        desk.damage(with_shadow(cm.rect, &desk.m));
+        Some(Action::None)
+    }
+
+    /// Carries out row `i` of the open context menu.
+    fn ctx_pick(&mut self, desk: &mut Desk, i: usize) -> Action {
+        let Some(cm) = self.ctx.clone() else { return Action::None };
+        self.close_menus(desk);
+        let Some(act) = context::pick(&cm.rows, i) else { return Action::None };
+        let icon = match cm.target {
+            CtxTarget::Icon(n) => n,
+            _ => self.icons.selected,
+        };
+        match act {
+            CtxAct::IconOpen => {
+                self.icons.selected = icon;
+                self.desktop_key(desk, Key::Enter);
+            }
+            CtxAct::IconEdit => {
+                self.icons.selected = icon;
+                self.desktop_key(desk, Key::Char(b'e'));
+            }
+            CtxAct::IconWallpaper => {
+                if icon < self.icons.list.len() {
+                    let path = self.icons.path(icon);
+                    report(super::wallpaper::set(&path).map_err(CmdError::Message));
+                }
+            }
+            CtxAct::Arrange => self.desktop_key(desk, Key::Char(b'a')),
+            CtxAct::Refresh => self.desktop_key(desk, Key::Char(b'r')),
+            CtxAct::NewTerminal => report(launch::launch(Launch::Terminal(String::from(DESKTOP_DIR))).map(drop)),
+            CtxAct::NewPaint => report(launch::launch(Launch::Paint(None)).map(drop)),
+            CtxAct::Send(key) => {
+                if let CtxTarget::Files(slot) = cm.target {
+                    if crate::task::is_alive(slot) {
+                        input::push(slot, key);
+                    }
+                }
+            }
+        }
+        Action::None
+    }
+
+    // --- The Run box ---
+
+    /// Alt+R, Win+R: shows the Run box, or hides it.
+    pub fn toggle_run(&mut self, desk: &mut Desk) {
+        if self.run.is_some() {
+            self.close_run(desk);
+            return;
+        }
+        if self.question.is_some() || self.switcher.is_some() {
+            return;
+        }
+        self.close_menus(desk);
+        self.end_keymove(desk);
+        self.run = Some(RunBox::new(self.run_history.clone()));
+        let r = self.run_layout(desk).outer;
+        desk.damage(with_shadow(r, &desk.m));
+        self.set_modal();
+    }
+
+    pub fn close_run(&mut self, desk: &mut Desk) {
+        if self.run.is_some() {
+            let r = self.run_layout(desk).outer;
+            desk.damage(with_shadow(r, &desk.m));
+            self.run = None;
+            self.set_modal();
+        }
+    }
+
+    fn run_key(&mut self, desk: &mut Desk, key: Key) -> Action {
+        if super::command(key) == Some(Command::Run) {
+            self.close_run(desk);
+            return Action::None;
+        }
+        let Some(run) = self.run.as_mut() else { return Action::None };
+        match run.key(key) {
+            runbox::Act::None => {
+                let r = self.run_layout(desk).outer;
+                desk.damage(with_shadow(r, &desk.m));
+            }
+            runbox::Act::Close => self.close_run(desk),
+            runbox::Act::Run(line) => self.run_go(desk, line),
+        }
+        Action::None
+    }
+
+    /// Runs a line of the Run box as `start` runs a name; a problem stays in the box, under the
+    /// line.
+    fn run_go(&mut self, desk: &mut Desk, line: String) {
+        if line.is_empty() {
+            return;
+        }
+        let result = runbox::resolve(&line).and_then(|(path, args)| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            crate::desktop::open(&path, &args, DESKTOP_DIR, false).map(drop).map_err(|e| match e {
+                CmdError::Message(m) => m,
+                _ => format!("{path}: could not run it"),
+            })
+        });
+        match result {
+            Ok(()) => {
+                runbox::remember(&mut self.run_history, &line);
+                self.close_run(desk);
+            }
+            Err(message) => {
+                if let Some(run) = &mut self.run {
+                    run.message = message;
+                }
+                let r = self.run_layout(desk).outer;
+                desk.damage(with_shadow(r, &desk.m));
+            }
+        }
     }
 
     // --- The Start menu ---
@@ -1457,6 +1818,7 @@ impl Ui {
     /// Asks a y/n question (it takes the keyboard until answered). Everything behind is
     /// dimmed, so all of it is drawn again.
     pub fn ask(&mut self, desk: &mut Desk, text: String) {
+        self.close_run(desk);
         self.close_menus(desk);
         self.end_keymove(desk);
         self.question = Some(Question { text, yes: false });

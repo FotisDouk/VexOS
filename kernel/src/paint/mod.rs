@@ -31,6 +31,7 @@ mod edit;
 mod input;
 pub mod layout;
 mod render;
+pub(crate) use render::changed_span;
 pub mod selftest;
 
 pub use edit::parse_size;

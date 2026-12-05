@@ -29,6 +29,17 @@ pub trait Cells {
     /// Copies cells of `row` of task `slot`'s screen from column `col` into `out`; returns how
     /// many there were.
     fn copy(&mut self, slot: usize, row: usize, col: usize, out: &mut [u16]) -> usize;
+
+    /// True if task `slot`'s window has a pixel layer (which then holds the cells too).
+    fn has_pixels(&mut self, _slot: usize) -> bool {
+        false
+    }
+
+    /// Copies pixels of row `y` of the window's pixel layer from column `x` into `out`; returns
+    /// how many there were.
+    fn pixels(&mut self, _slot: usize, _x: usize, _y: usize, _out: &mut [u32]) -> usize {
+        0
+    }
 }
 
 /// The tasks' screens (`console::copy_cells`).
@@ -37,6 +48,14 @@ pub struct ConsoleCells;
 impl Cells for ConsoleCells {
     fn copy(&mut self, slot: usize, row: usize, col: usize, out: &mut [u16]) -> usize {
         crate::console::copy_cells(slot, row, col, out)
+    }
+
+    fn has_pixels(&mut self, slot: usize) -> bool {
+        crate::console::has_surface(slot)
+    }
+
+    fn pixels(&mut self, slot: usize, x: usize, y: usize, out: &mut [u32]) -> usize {
+        crate::console::copy_pixels(slot, x, y, out)
     }
 }
 
@@ -115,6 +134,13 @@ impl<'a> Target<'a> {
         for y in y0..y1 {
             self.buf[y * self.pitch + x0..y * self.pitch + x1].fill(rgb & 0x00FF_FFFF);
         }
+    }
+
+    /// A row of pixels with its left end at (`x`, `y`), clipped.
+    pub fn put_row(&mut self, x: i32, y: i32, px: &[u32]) {
+        let Some((x0, y0, x1, _)) = self.area(Rect::new(x, y, px.len() as i32, 1)) else { return };
+        let from = x0 - x as usize;
+        self.buf[y0 * self.pitch + x0..y0 * self.pitch + x1].copy_from_slice(&px[from..from + (x1 - x0)]);
     }
 
     /// Mixes `rgb` over `r` by `alpha`/256 (256: `rgb` only).
@@ -229,6 +255,8 @@ pub struct Compositor {
     pub p: Painter,
     /// One row of cells copied out of a screen.
     row: Vec<u16>,
+    /// One row of a pixel window's layer.
+    prow: Vec<u32>,
     /// The back buffer's pixels under the pointer while it is in there.
     under: Vec<u32>,
     /// The pointer as last copied out: where, which shape, and its box.
@@ -241,15 +269,17 @@ impl Compositor {
     pub fn new(w: usize, h: usize, p: Painter) -> Option<Compositor> {
         let back = crate::heap::try_vec(w.checked_mul(h)?, 0u32)?;
         let row = crate::heap::try_vec(MAX_COLS, 0u16)?;
+        let prow = crate::heap::try_vec(w, 0u32)?;
         // The largest pointer: 19 x 18 dots at 8 pixels.
         let under = crate::heap::try_vec(19 * 18 * 64, 0u32)?;
-        Some(Compositor { w, h, back, p, row, under, pointer: None, pointer_box: Rect::EMPTY })
+        Some(Compositor { w, h, back, p, row, prow, under, pointer: None, pointer_box: Rect::EMPTY })
     }
 
     /// A new desktop size: the back buffer is freed first (both may not fit at once), then
     /// made again. False if the heap cannot hold it (the compositor then has no buffer).
     pub fn resize(&mut self, w: usize, h: usize) -> bool {
         self.back = Vec::new();
+        self.prow = Vec::new();
         self.pointer = None;
         self.pointer_box = Rect::EMPTY;
         let Some(back) = w.checked_mul(h).and_then(|n| crate::heap::try_vec(n, 0u32)) else {
@@ -258,6 +288,7 @@ impl Compositor {
             return false;
         };
         self.back = back;
+        self.prow = crate::heap::try_vec(w, 0u32).unwrap_or_default();
         self.w = w;
         self.h = h;
         true
@@ -368,7 +399,7 @@ impl Compositor {
     /// Paints one damaged rectangle.
     fn paint(&mut self, r: Rect, desk: &Desk, ui: &Ui, cells: &mut dyn Cells) {
         let m = &desk.m;
-        let Compositor { back, p, row, w, .. } = self;
+        let Compositor { back, p, row, prow, w, .. } = self;
         let mut t = Target::new(back, *w, r, p);
         // Start at the topmost window that hides everything below it here.
         let start = desk
@@ -384,7 +415,7 @@ impl Compositor {
                 continue;
             }
             ui.draw_window(&mut t, desk, win, &f);
-            draw_client(&mut t, win, &f, desk.focused == Some(win.id), cells, row);
+            draw_client(&mut t, win, &f, desk.focused == Some(win.id), cells, row, prow);
         }
         ui.draw_top(&mut t, desk);
     }
@@ -397,7 +428,7 @@ fn blank() -> u16 {
 
 /// A window's client: its screen's cells, the cursor if the window has the keyboard, and the
 /// room between the cells and the frame.
-fn draw_client(t: &mut Target, win: &Window, f: &Frame, focused: bool, cells: &mut dyn Cells, row_buf: &mut [u16]) {
+fn draw_client(t: &mut Target, win: &Window, f: &Frame, focused: bool, cells: &mut dyn Cells, row_buf: &mut [u16], prow: &mut [u32]) {
     let c = f.client;
     let blank = blank();
     let (_, bg) = t.p.colors((blank >> 8) as u8);
@@ -408,6 +439,17 @@ fn draw_client(t: &mut Target, win: &Window, f: &Frame, focused: bool, cells: &m
     t.fill(Rect::new(room.x, c.y + c.h, c.x + c.w - room.x, room.y + room.h - (c.y + c.h)), bg);
     let vis = c.intersect(&t.clip);
     if vis.is_empty() {
+        return;
+    }
+    if cells.has_pixels(win.slot) {
+        // A pixel window: the layer holds the cells and the pixels, in the order they were drawn.
+        let n = (vis.w as usize).min(prow.len());
+        let x0 = (vis.x - c.x) as usize;
+        for y in (vis.y - c.y)..(vis.y + vis.h - c.y) {
+            let got = cells.pixels(win.slot, x0, y as usize, &mut prow[..n]);
+            prow[got..n].fill(bg);
+            t.put_row(vis.x, c.y + y, &prow[..n]);
+        }
         return;
     }
     let (cw, ch) = t.p.cell;

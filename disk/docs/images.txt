@@ -274,9 +274,21 @@ chosen icon is no picture). It keeps its picture, tool and undo steps
 under Alt+Tab, and draws again when it is shown; 'kill' or leaving the
 desktop closes it WITHOUT saving, like the editors. The mouse works on
 the desktop and in paint (mouse.txt).
-On the windowed desktop each of these is a window (desktop.txt): the
-viewer and paint show their character forms there for now, and closing
-the window is their own quit (Q or Ctrl-Q; paint asks if unsaved).
+On the windowed desktop each of these is a window (desktop.txt) with real
+pixels, in the picture's own colors, whatever the text size: gview opens
+in a window of 79x28 text cells (632x448 pixels at 100%), paint in
+one of 87x28, and both can be moved, resized, maximised and covered by
+other windows like any window. The picture and the canvas fit the window
+again when it changes size (the window is always whole text cells), and
+paint's panel shows as many lines as fit (all of them from 80x24 cells
+up, commands/images.txt). Moving another window across them leaves
+nothing behind. Closing the window is their own quit
+(Q or Ctrl-Q; paint asks if unsaved). In paint the mouse works inside
+the window: clicks and drags draw, the wheel zooms or scrolls, and the
+panel can be clicked (the list above). 'Set as wallpaper' in the menus of
+the desktop and of the Files window (desktop.txt) uses a picture as the
+desktop's wallpaper. If the memory is not enough for a window's pixels,
+the window shows the character form ('view', or paint's text form).
 
 On a serial terminal
 --------------------

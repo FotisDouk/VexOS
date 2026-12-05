@@ -110,3 +110,14 @@ pub fn result(wallpaper: Wallpaper, mode: WallpaperMode) -> Option<Option<Error>
 pub fn problem(path: &str, e: &Error) -> alloc::string::String {
     alloc::format!("{path}: {e}; the desktop is black")
 }
+
+/// The menus' "Set as wallpaper": `theme wallpaper <path>` for the picture at `path` (absolute),
+/// saved in `theme.cfg`. Nothing is read here: the desktop's manager reads the picture when it
+/// sees the new setting, and a picture it cannot show leaves the desktop black (it says why on
+/// its own screen, and `theme wallpaper` says it again).
+pub fn set(path: &str) -> Result<(), alloc::string::String> {
+    let mut look = crate::theme::current();
+    look.set("wallpaper", &[path])?;
+    crate::theme::apply(look);
+    crate::theme::save().map_err(|e| alloc::format!("could not save the theme: {e}"))
+}

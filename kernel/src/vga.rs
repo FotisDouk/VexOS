@@ -288,6 +288,51 @@ impl Screen {
         any
     }
 
+    /// Everything counts as changed (a pixel layer was made: it has to be drawn from the cells).
+    /// Notes cells `start..end` of `row` as changed though they were not, so a pixel layer draws
+    /// them again over what pixels put there.
+    pub fn touch_cells(&mut self, row: usize, start: usize, end: usize) {
+        if self.track && row < self.rows {
+            for col in start..end.min(self.width) {
+                self.mark(row, col);
+            }
+        }
+    }
+
+    pub fn mark_all_dirty(&mut self) {
+        if self.track {
+            self.all_dirty = true;
+        }
+    }
+
+    /// Hands the changed run of cells of `row` to the caller as (first column, end column) and
+    /// forgets it; row by row, so a pixel layer can be drawn from them in short steps. Call it
+    /// for rows in order, `0..rows`, to take all the damage.
+    pub fn take_damage_row(&mut self, row: usize) -> Option<(usize, usize)> {
+        if row >= self.rows {
+            return None;
+        }
+        if self.all_dirty {
+            if self.dirty.len() >= self.rows {
+                // Spread "everything" over the rows, then take them one by one.
+                self.all_dirty = false;
+                for span in self.dirty.iter_mut() {
+                    *span = self.width as u32 * 0x1_0000;
+                }
+            } else {
+                // No list of rows (the heap was full): every row counts until the last is taken.
+                if row + 1 == self.rows {
+                    self.all_dirty = false;
+                }
+                return Some((0, self.width));
+            }
+        }
+        let span = self.dirty.get_mut(row)?;
+        let (start, end) = ((*span & 0xFFFF) as usize, (*span >> 16) as usize);
+        *span = 0;
+        (start < end).then(|| (start, end.min(self.width)))
+    }
+
     /// The size: (columns, rows used).
     pub fn grid(&self) -> (usize, usize) {
         (self.width, self.rows)

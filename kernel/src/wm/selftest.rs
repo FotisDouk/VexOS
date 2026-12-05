@@ -1062,3 +1062,321 @@ mod live {
 
 #[cfg(feature = "qemu-test")]
 pub use live::desktop as live_desktop;
+
+/// A pixel window's layer: cells drawn into it, pixels over them in the order they happen,
+/// clipping, and what the compositor is told changed.
+pub fn surface() {
+    use super::surface::Surface;
+    let p = painter();
+    let (_, bg) = p.colors(0x1F);
+    let Some(mut s) = Surface::with_painter(4, 2, p) else {
+        crate::println!("  (no memory for a pixel layer: skipped)");
+        return;
+    };
+    assert_eq!((s.w, s.h), (32, 32));
+    assert!(!s.take_dirty().is_empty(), "a new layer is all changed");
+    assert!(s.take_dirty().is_empty(), "and taking it forgets it");
+    // cells first, then pixels
+    s.draw_cells(0, 0, &[crate::vga::cell(b' ', 0x1F); 2]);
+    assert_eq!((s.pixel(0, 0), s.pixel(15, 15), s.pixel(16, 0)), (Some(bg), Some(bg), Some(0)));
+    assert_eq!(s.take_dirty(), Rect::new(0, 0, 16, 16));
+    s.put(2, 3, &[0xAB_CDEF, 0x01_0203]);
+    assert_eq!((s.pixel(2, 3), s.pixel(3, 3), s.pixel(4, 3)), (Some(0xAB_CDEF), Some(0x01_0203), Some(bg)));
+    assert_eq!(s.take_dirty(), Rect::new(2, 3, 2, 1));
+    // the cell drawn again covers the pixels: the last writer wins
+    s.draw_cells(0, 0, &[crate::vga::cell(b' ', 0x1F)]);
+    assert_eq!(s.pixel(2, 3), Some(bg));
+    // rows and fills clip to the layer
+    s.put(30, 31, &[1, 2, 3, 4]);
+    assert_eq!((s.pixel(30, 31), s.pixel(31, 31)), (Some(1), Some(2)));
+    s.put(0, 99, &[9]);
+    s.fill(28, 28, 100, 100, 0x00_FF00);
+    assert_eq!((s.pixel(31, 31), s.pixel(27, 28)), (Some(0x00_FF00), Some(0)));
+    assert_eq!(s.pixel(32, 0), None);
+    let mut out = [0u32; 8];
+    assert_eq!(s.copy_row(28, 28, &mut out), 4, "a row copy stops at the edge");
+    assert_eq!(out[..4], [0x00_FF00; 4]);
+    assert_eq!(s.copy_row(0, 40, &mut out), 0);
+    // the top byte of a pixel is not kept
+    s.put(5, 20, &[0xFF12_3456]);
+    assert_eq!(s.pixel(5, 20), Some(0x12_3456));
+    // a bigger layer than the renderer allows is refused
+    assert!(Surface::new(100_000, 2, (8, 16)).is_none());
+    assert!(Surface::new(0, 2, (8, 16)).is_none());
+}
+
+/// A window with a pixel layer is composed from the layer, in place of its cells, and moving
+/// it, overlapping it and changing the layer leaves nothing behind.
+pub fn pixel_window() {
+    use super::surface::Surface;
+    struct Pix {
+        cells: FakeCells,
+        layer: Surface,
+    }
+    impl Cells for Pix {
+        fn copy(&mut self, slot: usize, row: usize, col: usize, out: &mut [u16]) -> usize {
+            self.cells.copy(slot, row, col, out)
+        }
+        fn has_pixels(&mut self, slot: usize) -> bool {
+            slot == 1
+        }
+        fn pixels(&mut self, _: usize, x: usize, y: usize, out: &mut [u32]) -> usize {
+            self.layer.copy_row(x, y, out)
+        }
+    }
+    let (w, h) = (640usize, 480usize);
+    let m = Metrics::new(w as i32, h as i32, 100);
+    let ui = Ui::fixed();
+    let mut desk = Desk::new(m);
+    let (Some(mut comp), Some(layer)) = (Compositor::new(w, h, painter()), Surface::with_painter(40, 10, painter())) else {
+        crate::println!("  (no memory for a pixel window test: skipped)");
+        return;
+    };
+    let mut pix = Pix { cells: FakeCells { screens: Vec::new() }, layer };
+    for slot in 0..4 {
+        pix.cells.screens.push((80, 25, (0..80 * 25).map(|i| (0x1F00 + slot as u16 * 0x1000) | b"ab "[i % 3] as u16).collect()));
+    }
+    let a = desk.open(1, 101, "picture", (40, 10));
+    let b = desk.open(2, 102, "other", (30, 8));
+    let mut out = |_: &[u32], _: usize, _: (usize, usize, usize, usize)| true;
+    pix.layer.fill(0, 0, 320, 160, 0x00_1234);
+    pix.layer.fill(10, 20, 30, 40, 0xAB_CDEF & 0xFF_FFFF);
+    desk.focus(Some(a));
+    assert!(comp.frame(&mut desk, &ui, &mut pix, None, &mut out));
+    let f = desk.get(a).unwrap().frame(&m);
+    let (cx, cy) = (f.client.x as usize, f.client.y as usize);
+    assert_eq!(comp.pixel(cx + 1, cy + 1), Some(0x1234), "the layer's pixels, not the cells'");
+    assert_eq!(comp.pixel(cx + 20, cy + 30), Some(0xAB_CDEF));
+    assert_eq!(comp.pixel(cx + 319, cy + 159), Some(0x1234), "to the last pixel of the client");
+    // moving a window over it and away, a change of the layer, a resize
+    let script: [&dyn Fn(&mut Desk, &mut Pix); 6] = [
+        &|d, _| d.focus(Some(b)),
+        &|d, _| d.set_normal(b, geom::clamp_move(&d.m, d.get(b).unwrap().normal.translate(60, 40))),
+        &|d, p| {
+            p.layer.fill(100, 50, 60, 30, 0x00_FF00);
+            let c = d.get(a).unwrap().frame(&d.m).client;
+            d.damage(Rect::new(c.x + 100, c.y + 50, 60, 30));
+        },
+        &|d, _| d.set_normal(b, geom::clamp_move(&d.m, d.get(b).unwrap().normal.translate(-80, -30))),
+        &|d, _| d.toggle_maximise(a),
+        &|d, _| d.toggle_maximise(a),
+    ];
+    for (i, step) in script.iter().enumerate() {
+        step(&mut desk, &mut pix);
+        assert!(comp.frame(&mut desk, &ui, &mut pix, None, &mut out));
+        let Some(mut fresh) = Compositor::new(w, h, painter()) else { return };
+        let mut again = Desk::new(m);
+        again.windows = desk.windows.clone();
+        again.focused = desk.focused;
+        assert!(fresh.frame(&mut again, &ui, &mut pix, None, &mut out));
+        if comp.back() != fresh.back() {
+            let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
+            panic!("pixel window step {i}: pixel {},{} differs from a fresh composition", at % w, at / w);
+        }
+    }
+}
+
+/// What each context menu lists, which rows can be picked, the letters, and the menu on the
+/// desktop's look (opening, keys, the pointer's rows, closing).
+pub fn context_menus() {
+    use super::context::{self, Act, Kind, Row};
+    use super::ui::{CtxTarget, Hit};
+    use gfx::ui::menu;
+    let labels = |kind| -> Vec<&'static str> {
+        context::rows(kind)
+            .iter()
+            .map(|r| match r {
+                Row::Item { label, .. } => *label,
+                Row::Separator => "-",
+            })
+            .collect()
+    };
+    assert_eq!(labels(Kind::Icon { edit: true, bmp: false }), ["Open", "Edit"]);
+    assert_eq!(labels(Kind::Icon { edit: true, bmp: true }), ["Open", "Edit", "Set as wallpaper"]);
+    assert_eq!(labels(Kind::Wallpaper), ["Arrange icons", "Refresh", "-", "New Terminal", "Paint"]);
+    assert_eq!(labels(Kind::Files { dir: false, bmp: true }), ["Open", "Edit as text", "Edit as hex", "Set as wallpaper", "-", "Rename", "Delete"]);
+    assert_eq!(labels(Kind::Files { dir: false, bmp: false }), ["Open", "Edit as text", "Edit as hex", "-", "Rename", "Delete"]);
+    // a program or a folder: Edit is there but cannot be picked
+    let icon = context::rows(Kind::Icon { edit: false, bmp: false });
+    assert_eq!((context::pick(&icon, 0), context::pick(&icon, 1), context::pick(&icon, 2)), (Some(Act::IconOpen), None, None));
+    let files = context::rows(Kind::Files { dir: true, bmp: false });
+    assert_eq!((context::pick(&files, 0), context::pick(&files, 1), context::pick(&files, 2)), (Some(Act::Send(Key::Enter)), None, None), "a folder is not edited");
+    assert_eq!(context::pick(&files, 3), None, "a separator");
+    assert_eq!(context::pick(&files, 4), Some(Act::Send(Key::Char(b'n'))));
+    assert_eq!(context::pick(&files, 5), Some(Act::Send(Key::Delete)));
+    assert_eq!(context::pick(&files, 9), None, "no such row");
+    // every menu's letters are different, and each one reaches its own row
+    for kind in [Kind::Icon { edit: true, bmp: true }, Kind::Wallpaper, Kind::Files { dir: false, bmp: true }] {
+        let rows = context::rows(kind);
+        let entries = context::entries(&rows);
+        for (i, r) in rows.iter().enumerate() {
+            if let Row::Item { key, .. } = r {
+                assert_eq!(menu::by_key(&entries, *key), Some(i), "{kind:?}: {}", *key as char);
+            }
+        }
+    }
+    assert_eq!(context::files_kind(context::files_flags(true, false, true)), (Kind::Files { dir: false, bmp: true }, true));
+    assert_eq!(context::files_kind(context::files_flags(false, true, false)), (Kind::Files { dir: true, bmp: false }, false));
+
+    // on the desktop's look
+    let m = Metrics::new(800, 600, 100);
+    let mut desk = Desk::new(m);
+    let mut ui = Ui::fixed();
+    ui.open_ctx(&mut desk, Kind::Wallpaper, CtxTarget::Wallpaper, 700, 500, true);
+    let cm = ui.ctx.clone().expect("the menu is open");
+    assert!(ui.modal(), "an open menu takes the keys");
+    assert!(m.screen.contains(cm.rect.x, cm.rect.y) && m.screen.contains(cm.rect.right() as i32 - 1, cm.rect.bottom() as i32 - 1), "moved to stay on the screen: {:?}", cm.rect);
+    assert_eq!(cm.focused, Some(0), "opened by a key: the first row is chosen");
+    assert_eq!(ui.hit(&desk, cm.rect.x + 40, cm.rect.y + 12), Some(Hit::CtxRow(0)));
+    assert_eq!(ui.hit(&desk, cm.rect.x + 40, cm.rect.y + cm.rect.h - 6), Some(Hit::CtxRow(4)));
+    assert_eq!(ui.hit(&desk, 3, 3), Some(Hit::Away));
+    ui.key(&mut desk, Key::Down);
+    ui.key(&mut desk, Key::Down);
+    assert_eq!(ui.ctx.as_ref().unwrap().focused, Some(3), "Down skips the separator");
+    ui.key(&mut desk, Key::Up);
+    assert_eq!(ui.ctx.as_ref().unwrap().focused, Some(1));
+    ui.key(&mut desk, Key::Escape);
+    assert!(ui.ctx.is_none() && !ui.modal(), "Esc closes it");
+    // opened by the pointer: nothing chosen until it is over a row
+    ui.open_ctx(&mut desk, Kind::Wallpaper, CtxTarget::Wallpaper, 50, 50, false);
+    assert_eq!(ui.ctx.as_ref().unwrap().focused, None);
+    ui.close_menus(&mut desk);
+    assert!(ui.ctx.is_none());
+    // opening another menu replaces it
+    ui.open_ctx(&mut desk, Kind::Wallpaper, CtxTarget::Wallpaper, 50, 50, false);
+    ui.open_ctx(&mut desk, Kind::Icon { edit: true, bmp: false }, CtxTarget::Icon(0), 90, 90, false);
+    assert_eq!(ui.ctx.as_ref().unwrap().rows.len(), 2);
+    // the desktop's own keys close it and go on
+    assert_eq!(ui.key(&mut desk, Key::Alt(b'h')).is_none(), true, "a desktop key is left for the manager");
+    assert!(ui.ctx.is_none());
+}
+
+/// The Run box: typing, the history (Up and Down, the line being typed kept), the keys, and
+/// what a line names.
+pub fn run_box() {
+    use super::runbox::{self, Act, Focus, RunBox};
+    use alloc::string::String;
+    let type_in = |b: &mut RunBox, text: &str| {
+        for c in text.bytes() {
+            b.key(Key::Char(c));
+        }
+    };
+    let mut hist: Vec<String> = Vec::new();
+    for line in ["clock", "colors.v", "clock", "hello.vex"] {
+        runbox::remember(&mut hist, line);
+    }
+    assert_eq!(hist, ["colors.v", "clock", "hello.vex"], "a line run again moves to the end");
+    for i in 0..30 {
+        runbox::remember(&mut hist, &alloc::format!("line {i}"));
+    }
+    assert_eq!((hist.len(), hist[0].as_str(), hist[15].as_str()), (runbox::HISTORY, "line 14", "line 29"), "the last 16");
+
+    let mut b = RunBox::new(vec![String::from("one"), String::from("two"), String::from("three")]);
+    assert_eq!(b.key(Key::Enter), Act::None, "an empty line does nothing");
+    type_in(&mut b, "  cll");
+    b.key(Key::Backspace);
+    type_in(&mut b, "ock ");
+    assert_eq!(b.text, "  clock ");
+    b.message = String::from("no such program: x");
+    b.key(Key::Char(b'x'));
+    assert!(b.message.is_empty(), "typing clears the message");
+    b.key(Key::Backspace);
+    // Up and Down browse; the line being typed comes back after the newest
+    b.key(Key::Up);
+    assert_eq!(b.text, "three");
+    b.key(Key::Up);
+    b.key(Key::Up);
+    b.key(Key::Up);
+    assert_eq!(b.text, "one", "the oldest is the end of Up");
+    b.key(Key::Down);
+    assert_eq!(b.text, "two");
+    b.key(Key::Down);
+    b.key(Key::Down);
+    assert_eq!(b.text, "  clock ", "past the newest: what was typed");
+    b.key(Key::Down);
+    assert_eq!(b.text, "  clock ");
+    assert_eq!(b.key(Key::Enter), Act::Run(String::from("clock")), "the line is trimmed");
+    b.key(Key::Ctrl(b'u'));
+    assert_eq!(b.text, "");
+    assert_eq!(b.key(Key::Escape), Act::Close);
+    assert_eq!(b.key(Key::Close), Act::Close);
+    // the buttons: Tab moves the focus, Enter on Cancel closes, typing goes back to the line
+    type_in(&mut b, "x");
+    b.key(Key::Char(b'\t'));
+    assert_eq!(b.focus, Focus::Ok);
+    b.key(Key::Char(b'\t'));
+    assert_eq!(b.focus, Focus::Cancel);
+    assert_eq!(b.key(Key::Enter), Act::Close);
+    b.key(Key::Char(b'y'));
+    assert_eq!((b.focus, b.text.as_str()), (Focus::Field, "xy"));
+    b.key(Key::Char(b'\t'));
+    assert_eq!(b.key(Key::Enter), Act::Run(String::from("xy")), "Enter on OK runs it");
+    // what a line names, as `start` finds it
+    let (path, args) = runbox::resolve("clock").expect("a program of /programs");
+    assert_eq!((path.as_str(), args.len()), ("/programs/clock.vex", 0));
+    assert_eq!(runbox::resolve("colors.v").unwrap().0, "/programs/colors.v");
+    let (path, args) = runbox::resolve("/programs/hello.vex a \"b c\"").unwrap();
+    assert_eq!((path.as_str(), args.as_slice()), ("/programs/hello.vex", &[String::from("a"), String::from("b c")][..]));
+    assert_eq!(runbox::resolve("welcome.txt").unwrap().0, "/desktop/welcome.txt", "a file of the desktop folder");
+    assert_eq!(runbox::resolve("clock &").unwrap(), (String::from("/programs/clock.vex"), Vec::new()), "a trailing & is dropped until jobs exist");
+    assert_eq!(runbox::resolve("nosuchthing"), Err(String::from("no such program: nosuchthing")));
+    assert!(runbox::resolve("\"open").is_err(), "quotes that do not close");
+}
+
+/// The context menu and the Run box compose over windows and leave nothing behind when they
+/// open, move, and close.
+pub fn menus_compose() {
+    use super::context::Kind;
+    use super::ui::CtxTarget;
+    let (w, h) = (800usize, 600usize);
+    let m = Metrics::new(w as i32, h as i32, 100);
+    let mut ui = Ui::fixed();
+    let mut desk = Desk::new(m);
+    let Some(mut comp) = Compositor::new(w, h, painter()) else {
+        crate::println!("  (no memory for an 800x600 test buffer: skipped)");
+        return;
+    };
+    let mut cells = FakeCells { screens: Vec::new() };
+    for slot in 0..3 {
+        cells.screens.push((80, 25, (0..80 * 25).map(|i| (0x1F00 + slot as u16 * 0x1000) | b"xy "[i % 3] as u16).collect()));
+    }
+    desk.open(1, 101, "Terminal", (60, 20));
+    ui.tick(&mut desk);
+    let mut out = |_: &[u32], _: usize, _: (usize, usize, usize, usize)| true;
+    assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+    type Step = fn(&mut Ui, &mut Desk);
+    let steps: [Step; 9] = [
+        |u, d| u.open_ctx(d, Kind::Wallpaper, CtxTarget::Wallpaper, 300, 200, true),
+        |u, d| {
+            u.key(d, Key::Down);
+        },
+        |u, d| {
+            u.key(d, Key::Down);
+        },
+        |u, d| u.close_menus(d),
+        |u, d| u.open_ctx(d, Kind::Files { dir: false, bmp: true }, CtxTarget::Icon(0), 790, 590, false),
+        |u, d| u.close_menus(d),
+        |u, d| u.toggle_run(d),
+        |u, d| {
+            for c in *b"nosuchprog" {
+                u.key(d, Key::Char(c));
+            }
+            u.key(d, Key::Enter);
+        },
+        |u, d| u.toggle_run(d),
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        step(&mut ui, &mut desk);
+        assert!(comp.frame(&mut desk, &ui, &mut cells, None, &mut out));
+        let Some(mut fresh) = Compositor::new(w, h, painter()) else { return };
+        let mut again = Desk::new(m);
+        again.windows = desk.windows.clone();
+        again.focused = desk.focused;
+        assert!(fresh.frame(&mut again, &ui, &mut cells, None, &mut out));
+        if comp.back() != fresh.back() {
+            let at = comp.back().iter().zip(fresh.back()).position(|(a, b)| a != b).unwrap_or(0);
+            panic!("menus step {i}: pixel {},{} differs from a fresh composition", at % w, at / w);
+        }
+    }
+    assert!(ui.run.is_none() && ui.ctx.is_none() && !ui.modal());
+}

@@ -14,6 +14,7 @@
 //! from the theme (`theme.rs`), and everything is drawn again when the display mode or the
 //! theme changes.
 
+pub mod files;
 pub mod home;
 pub mod launch;
 pub mod layout;
@@ -310,7 +311,7 @@ pub fn open_paint(file: Option<&str>, cwd: &str) -> Result<usize, CmdError> {
     let file = file.map(String::from);
     let cwd = String::from(cwd);
     let slot = task::spawn("paint", move || paint_task(file.as_deref(), &cwd))?;
-    request_switch(slot);
+    request_switch_sized(slot, Some(launch::PAINT_GRID));
     Ok(slot)
 }
 
@@ -339,9 +340,11 @@ pub fn open(path: &str, args: &[&str], cwd: &str, edit: bool) -> Result<usize, C
     let kind = FileType::from_name(path);
     let name = file_name(path);
     let path = String::from(path);
+    let mut grid = None;
     let slot = if kind == FileType::Image && !edit {
-        // Real pixels in a graphics mode, characters in text mode and (for now) in a window.
-        let pixels = display::is_graphics() && !is_windowed();
+        grid = Some(launch::VIEWER_GRID);
+        // Real pixels in a graphics mode and in a window, characters in text mode.
+        let pixels = display::is_graphics() || is_windowed();
         task::spawn(name, move || view_image(&path, pixels))?
     } else if kind.is_runnable() && !edit {
         let args: Vec<String> = args.iter().map(|&a| String::from(a)).collect();
@@ -350,7 +353,7 @@ pub fn open(path: &str, args: &[&str], cwd: &str, edit: bool) -> Result<usize, C
     } else {
         task::spawn(name, move || edit_file(&path, kind.is_text()))?
     };
-    request_switch(slot);
+    request_switch_sized(slot, grid);
     Ok(slot)
 }
 
