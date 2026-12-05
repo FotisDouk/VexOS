@@ -503,14 +503,16 @@ pub fn controls() {
     assert!(ui.modal());
     let st = ui.start_rect(&desk);
     assert_eq!((st.x, st.w, st.y + st.h), (0, 320, 728), "anchored on the taskbar's top");
-    assert_eq!(st.h, 360, "the menu is 360 u tall with the Task Manager row");
+    assert_eq!(st.h, 388, "the menu is 388 u tall with every row");
     assert_eq!(ui.start.unwrap().focused, Some(ui::TERMINAL));
     assert!(matches!(ui.hit(&desk, 100, st.y + 10), Some(Hit::StartRow(ui::TERMINAL))));
     assert_eq!(ui.hit(&desk, 900, 100), Some(Hit::Away));
     ui.key(&mut desk, Key::Char(b't'));
     assert_eq!(ui.start.unwrap().focused, Some(ui::EDITOR), "T: the next entry starting with t");
     ui.key(&mut desk, Key::Char(b't'));
-    assert_eq!(ui.start.unwrap().focused, Some(ui::TASK_MANAGER), "the Task Manager row follows Paint");
+    assert_eq!(ui.start.unwrap().focused, Some(ui::TASK_MANAGER), "the Task Manager row follows the 3D Demo");
+    ui.key(&mut desk, Key::Char(b'3'));
+    assert_eq!(ui.start.unwrap().focused, Some(ui::DEMO_3D), "3: the 3D Demo row, after Paint");
     ui.key(&mut desk, Key::End);
     assert_eq!(ui.start.unwrap().focused, Some(ui::SHUT_DOWN));
     ui.key(&mut desk, Key::Down);

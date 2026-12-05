@@ -12,6 +12,7 @@ mod boot_info;
 mod clock;
 mod console;
 mod cpu;
+mod demo3d;
 mod desktop;
 mod display;
 mod editor;

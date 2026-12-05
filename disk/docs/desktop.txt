@@ -290,11 +290,12 @@ a click on the dim part, or on the taskbar, closes the view.
 The Start menu
 --------------
 Opened by the Start button or Alt+S. Rows: Terminal, Files, Text Editor,
-Paint, Task Manager; Programs, Documents, Pictures, Manual; Leave desktop,
-Restart, Shut down.
+Paint, 3D Demo, Task Manager; Programs, Documents, Pictures, Manual; Leave
+desktop, Restart, Shut down.
   Terminal      a new terminal         Files    a Files window on /
   Text Editor   an editor window on an empty, untitled file (editor.txt)
   Paint         paint on a blank canvas (images.txt)
+  3D Demo       a 3D Demo window on the cube (3d.txt)
   Task Manager  the Task Manager window ("The Task Manager")
   Programs      a list of the programs in /programs; choosing one runs it
                 the way 'start' does, in a terminal-style window
@@ -351,12 +352,13 @@ new task of its own, which comes to the front:
 
 Programs in windows
 -------------------
-Typed in a terminal window, 'edit', 'gview' and 'paint' open a new window
-and the prompt comes back at once, as 'start' does; 'view' stays inside the
-terminal's window. Errors (no such file, not a picture) are still one line
-in the terminal. Outside the windowed desktop these commands run where they
-were typed, as before. Closing a window (X button, Alt+Q) is the program's
-own quit, Ctrl-Q: an editor or paint with unsaved changes warns and stays
+Typed in a terminal window, 'edit', 'gview', 'paint' and '3d' open a new
+window and the prompt comes back at once, as 'start' does; 'view' stays
+inside the terminal's window. Errors (no such file, not a picture) are
+still one line in the terminal. Outside the windowed desktop these commands
+run where they were typed, as before ('3d' says it needs the desktop).
+Closing a window (X button, Alt+Q) is the program's own quit, Ctrl-Q: an
+editor or paint with unsaved changes warns and stays
 open, and closing it again discards them.
 'gview' and 'paint' draw real pixels in their windows (images.txt): the
 picture, the canvas and paint's panel are exact, at any text size, and
@@ -485,6 +487,16 @@ Memory, CPU and Desk. A task that has ended is gone from the next table.
 Task 0 is the desktop itself, and the Task Manager is itself in the list:
 neither can be ended here (the message under the table says so; leave the
 desktop from the Start menu, close this window with Alt+Q).
+
+The 3D Demo
+-----------
+Start > 3D Demo, or '3d [scene]' typed in a terminal window, opens a window
+(648x528 pixels at text size 100%) where a lit shape turns by itself,
+drawn by the system's own renderer. The arrows or a left drag turn the
+camera, + and - or the wheel zoom, Space pauses, S, W and L change the
+shading, the wires and the light, 1 to 5 pick the scene. Any number of
+these windows can be open, and each keeps turning while another window has
+the keyboard, at a lower frame rate. Everything about it is in 3d.txt.
 
 Terminals
 ---------

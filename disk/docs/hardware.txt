@@ -100,8 +100,17 @@ border). Each pixel is written in the mode's own format (15 to 32 bits
 per pixel). The text cells under such a picture are marked as not drawn,
 so the next repaint of the text (another task shown, a mode or theme
 change) draws them again. Pixels are never sent to the serial port, and
-in VGA text mode there are none. On the windowed desktop they show their
-character forms in a window for now (desktop.txt).
+in VGA text mode there are none. On the windowed desktop they draw into
+the window's own layer of pixels instead (desktop.txt).
+
+The 3D renderer. The 3D demo (3d.txt) is drawn by a software renderer in
+the kernel: 16.16 fixed point and whole numbers only (no floating point
+unit is used), one directional light plus ambient light, a depth buffer
+of 4 bytes for each pixel, flat, smooth and wireframe triangles and
+textures. It draws into a picture in memory, which the window's layer
+then receives row by row; the same code gives the same picture on every
+computer. One drawing may have up to 65,535 vertices and 100,000
+triangles, and a texture up to 4096 by 4096 pixels.
 
 The keyboard
 ------------

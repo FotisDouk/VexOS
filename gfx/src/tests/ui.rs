@@ -428,10 +428,10 @@ fn clock_width_is_at_least_80_u() {
 #[test]
 fn start_menu_measures_and_keys() {
     let rows = &startmenu::M1_ROWS;
-    assert_eq!(startmenu::full_height(rows), 360);
+    assert_eq!(startmenu::full_height(rows), 388);
     let work = r(0, 0, 1024, 728);
-    assert_eq!(startmenu::rect(work, Scale::NORMAL, rows), r(0, 728 - 360, 320, 360));
-    assert_eq!(startmenu::rect(r(0, 0, 2048, 1456), Scale::new(200), rows), r(0, 1456 - 720, 640, 720));
+    assert_eq!(startmenu::rect(work, Scale::NORMAL, rows), r(0, 728 - 388, 320, 388));
+    assert_eq!(startmenu::rect(r(0, 0, 2048, 1456), Scale::new(200), rows), r(0, 1456 - 776, 640, 776));
     // 400x300 u: the work area is 260 u tall, the menu 252 and cut
     let small = r(0, 0, 400, 260);
     let m = startmenu::rect(small, Scale::NORMAL, rows);
@@ -440,32 +440,33 @@ fn start_menu_measures_and_keys() {
     let m = startmenu::rect(work, Scale::NORMAL, rows);
     assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4), Some(0));
     assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 3), None);
-    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 5 + 4), None, "a separator");
-    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 5 + 8), Some(6));
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 6 + 4), None, "a separator");
+    assert_eq!(startmenu::row_at(m, Scale::NORMAL, rows, 0, 100, m.y + 4 + 28 * 6 + 8), Some(7));
     // keys
     use Nav::*;
     let nav = |f, k| startmenu::navigate(rows, f, k);
     assert_eq!(nav(None, Down), Some(0));
-    assert_eq!(nav(None, Up), Some(13));
-    assert_eq!(nav(Some(4), Down), Some(6), "over the separator");
-    assert_eq!(nav(Some(13), Down), Some(0), "wraps");
-    assert_eq!(nav(Some(0), Up), Some(13));
-    assert_eq!((nav(Some(6), Home), nav(Some(6), End)), (Some(0), Some(13)));
+    assert_eq!(nav(None, Up), Some(14));
+    assert_eq!(nav(Some(5), Down), Some(7), "over the separator");
+    assert_eq!(nav(Some(14), Down), Some(0), "wraps");
+    assert_eq!(nav(Some(0), Up), Some(14));
+    assert_eq!((nav(Some(6), Home), nav(Some(6), End)), (Some(0), Some(14)));
     assert_eq!(nav(None, Letter(b't')), Some(0));
     assert_eq!(nav(Some(0), Letter(b'T')), Some(2));
-    assert_eq!(nav(Some(2), Letter(b't')), Some(4));
-    assert_eq!(nav(Some(4), Letter(b't')), Some(0));
+    assert_eq!(nav(Some(2), Letter(b't')), Some(5));
+    assert_eq!(nav(Some(5), Letter(b't')), Some(0));
+    assert_eq!(nav(Some(0), Letter(b'3')), Some(4), "the 3D Demo row");
     assert_eq!(nav(Some(2), Letter(b'z')), Some(2));
-    assert_eq!(nav(Some(2), Letter(b's')), Some(13));
+    assert_eq!(nav(Some(2), Letter(b's')), Some(14));
     let disabled = [Row::Separator, Row::Item { lead: startmenu::Lead::None, label: b"x", flyout: false, disabled: true }];
     assert_eq!(startmenu::navigate(&disabled, None, Down), None);
     // a cut menu scrolls to show the focused row
     let ms = startmenu::rect(small, Scale::NORMAL, rows);
-    let first = startmenu::first_showing(ms, Scale::NORMAL, rows, 0, 13);
+    let first = startmenu::first_showing(ms, Scale::NORMAL, rows, 0, 14);
     assert!(first > 0);
     let mut seen = false;
     for y in ms.y..ms.y + ms.h {
-        seen |= startmenu::row_at(ms, Scale::NORMAL, rows, first, 50, y) == Some(13);
+        seen |= startmenu::row_at(ms, Scale::NORMAL, rows, first, 50, y) == Some(14);
     }
     assert!(seen);
 }
@@ -492,7 +493,7 @@ fn drawing_never_panics_or_spills() {
         let entries = [taskbar::Entry { title: b"x", icon: Icon::FILES, state: taskbar::State::Active, hover: false, pressed: false }; 40];
         taskbar::draw(&mut c, &l, &t, s, &tl, &taskbar::Bar { entries: &entries[..n], start_open: true, start_hover: false, start_focus: true, clock: &[b"14:05", b"01/12/2026"], jobs: None });
         let m = startmenu::rect(rect, s, &startmenu::M1_ROWS);
-        startmenu::draw(&mut c, &l, &t, s, m, &startmenu::M1_ROWS, rng.next() as usize % 14, Some(3));
+        startmenu::draw(&mut c, &l, &t, s, m, &startmenu::M1_ROWS, rng.next() as usize % 15, Some(3));
         wallpaper::draw(&mut c, &l, r(rng.wild(100), rng.wild(100), rng.range(0, 400), rng.range(0, 400)));
         let (pw, ph) = (rng.range(1, 9) as usize, rng.range(1, 9) as usize);
         let pic = [0x123456u32; 81];

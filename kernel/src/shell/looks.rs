@@ -64,6 +64,20 @@ pub(super) fn cmd_paint(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdRe
     Ok(())
 }
 
+/// `3d [scene]`: opens the 3D Demo in a window of its own (the windowed desktop only; the prompt
+/// comes back at once).
+pub(super) fn cmd_3d(_: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResult {
+    use crate::demo3d::Scene;
+    let scene = match a.pos[..] {
+        [] => Scene::Cube,
+        [name] => Scene::from_name(name)
+            .ok_or_else(|| CmdError::Message(format!("3d: {name}: not a scene (cube, pyramid, torus, sphere, texture, or 1 to 5)")))?,
+        _ => return Err(CmdError::Usage),
+    };
+    crate::desktop::launch::open_demo3d(scene)?;
+    Ok(())
+}
+
 /// How long `display` waits for the answer to "keep this mode?" before going back.
 const KEEP_SECONDS: u64 = 15;
 

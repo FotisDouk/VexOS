@@ -9,6 +9,7 @@
 //! reported in one line, the other checks are skipped and the boot carries on to the shell
 //! (`guard`); only a failure the system cannot safely go on from still stops it.
 
+mod demo3d;
 mod guard;
 pub use guard::recover;
 
@@ -63,6 +64,7 @@ pub fn run() {
     test_only("pictures", pictures);
     test_only("picture viewers", viewers);
     test_only("3D renderer matches the host", renderer_golden);
+    test_only("the 3D Demo", demo3d::run);
     test_only("shell tokenizer", shell_tokenizer);
     test_only("shell commands", shell_commands);
     test_only("shell options", shell_options);
@@ -131,6 +133,8 @@ pub fn run() {
     test_only("opening apps (outside the desktop)", crate::desktop::selftest::launching);
     #[cfg(feature = "qemu-test")]
     test_only("apps in windows", crate::desktop::selftest::apps_in_windows);
+    #[cfg(feature = "qemu-test")]
+    test_only("the 3D Demo on the desktop", crate::desktop::selftest::demo_windows);
     test_only("the Files window's list", crate::desktop::selftest::files_model);
     #[cfg(feature = "qemu-test")]
     test_only("the Files window on the disk", crate::desktop::selftest::files_disk);

@@ -219,14 +219,15 @@ pub const TERMINAL: usize = 0;
 pub const FILES: usize = 1;
 pub const EDITOR: usize = 2;
 pub const PAINT: usize = 3;
-pub const TASK_MANAGER: usize = 4;
-pub const PROGRAMS: usize = 6;
-pub const DOCUMENTS: usize = 7;
-pub const PICTURES: usize = 8;
-pub const MANUAL: usize = 9;
-pub const LEAVE: usize = 11;
-pub const RESTART: usize = 12;
-pub const SHUT_DOWN: usize = 13;
+pub const DEMO_3D: usize = 4;
+pub const TASK_MANAGER: usize = 5;
+pub const PROGRAMS: usize = 7;
+pub const DOCUMENTS: usize = 8;
+pub const PICTURES: usize = 9;
+pub const MANUAL: usize = 10;
+pub const LEAVE: usize = 12;
+pub const RESTART: usize = 13;
+pub const SHUT_DOWN: usize = 14;
 
 /// The Programs list's width and its most rows before it scrolls (u).
 const FLYOUT_W: i32 = 280;
@@ -1908,6 +1909,7 @@ impl Ui {
             FILES => open(Launch::Files(String::from("/"))),
             EDITOR => open(Launch::TextEditor(None)),
             PAINT => open(Launch::Paint(None)),
+            DEMO_3D => open(Launch::Demo3d(crate::demo3d::Scene::Cube)),
             TASK_MANAGER => open(Launch::TaskManager),
             DOCUMENTS => open(Launch::Files(String::from(DESKTOP_DIR))),
             PICTURES => open(Launch::Files(String::from("/pictures"))),

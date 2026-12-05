@@ -227,12 +227,13 @@ impl Pickable<'_, '_> {
         }
 }
 
-/// The Start menu's rows, as the design lists them (the 3D Demo row comes with M5).
-pub const M1_ROWS: [Row<'static>; 14] = [
+/// The Start menu's rows, as the design lists them.
+pub const M1_ROWS: [Row<'static>; 15] = [
     Row::Item { lead: Lead::Icon(Icon::TERMINAL), label: b"Terminal", flyout: false, disabled: false },
     Row::Item { lead: Lead::Icon(Icon::FILES), label: b"Files", flyout: false, disabled: false },
     Row::Item { lead: Lead::Icon(Icon::EDITOR), label: b"Text Editor", flyout: false, disabled: false },
     Row::Item { lead: Lead::Icon(Icon::PAINT), label: b"Paint", flyout: false, disabled: false },
+    Row::Item { lead: Lead::Icon(Icon::DEMO_3D), label: b"3D Demo", flyout: false, disabled: false },
     Row::Item { lead: Lead::Icon(Icon::TASKS), label: b"Task Manager", flyout: false, disabled: false },
     Row::Separator,
     Row::Item { lead: Lead::Icon(Icon::FOLDER), label: b"Programs", flyout: true, disabled: false },

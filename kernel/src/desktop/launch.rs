@@ -34,6 +34,8 @@ pub enum Launch {
     Paint(Option<String>),
     /// The Task Manager (one only: a second request shows the first).
     TaskManager,
+    /// The 3D Demo on a scene (as many windows as you like).
+    Demo3d(crate::demo3d::Scene),
     /// A file opened the way `start` opens it: programs and scripts run (in the file's folder)
     /// in a terminal-style window whose output stays until a key, pictures open in the viewer,
     /// other files in an editor, folders in a Files window.
@@ -60,6 +62,7 @@ pub fn launch(what: Launch) -> Result<usize, CmdError> {
             open_paint(file.as_deref(), &cwd)
         }
         Launch::TaskManager => open_task_manager(),
+        Launch::Demo3d(scene) => open_demo3d(scene),
         Launch::Open(path) => open(&path, &[], &folder_of(&path), false),
     }
 }
@@ -133,4 +136,12 @@ pub fn open_task_manager() -> Result<usize, CmdError> {
         return Ok(t.slot);
     }
     spawn_sized(super::taskmgr::TITLE, Some(super::taskmgr::GRID), super::taskmgr::run)
+}
+
+/// Opens a 3D Demo window on `scene` (`demo3d.rs`). Only on the windowed desktop.
+pub fn open_demo3d(scene: crate::demo3d::Scene) -> Result<usize, CmdError> {
+    if !super::is_windowed() {
+        return Err(CmdError::Message(String::from("3d: needs the desktop")));
+    }
+    spawn_sized(crate::demo3d::TITLE, Some(crate::demo3d::GRID), move || crate::demo3d::run(scene))
 }

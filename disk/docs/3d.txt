@@ -1,0 +1,117 @@
+THE 3D DEMO
+===========
+
+A lit, shaded 3D shape that turns by itself in a window of its own, drawn
+by the system's own software renderer: no graphics card features are used,
+only the processor. You can turn the camera round it with the keys or the
+mouse, zoom, switch the shading and see the wires. It runs on the windowed
+desktop (desktop.txt) only.
+
+Starting it
+-----------
+  3d [scene]          from a terminal window; the prompt comes back at
+                      once
+  Start > 3D Demo     the cube (Alt+S, then 3, Enter)
+The scene is one of cube (the default), pyramid, torus, sphere or texture
+(the cube with a checkerboard), or a digit from 1 to 5 in that order:
+  3d torus
+  3d 4
+Any number of 3D windows can be open at once; each has its own scene and
+camera. In text mode, on the text desktop and in the plain shell '3d' says
+"3d: needs the desktop". An unknown scene says "3d: cone: not a scene
+(cube, pyramid, torus, sphere, texture, or 1 to 5)".
+
+The window
+----------
+It opens 648x528 pixels at text size 100% (a client of 80x31 text cells)
+and is resizable like any window. The last text row is the status row; the
+rest is the viewport, where the scene is drawn at the viewport's own size,
+so at any window size or text size the picture fills it and is drawn again
+at once when the window is resized, maximised (Alt+X) or made full screen
+(Alt+F). The scene is lit by one light from the upper left, plus a little
+light everywhere. Its colours are the theme's accent and the 3D Demo icon
+colour (commands/screen.txt, accent and icon.3d); the background is the
+editors' background. 'theme' changes are drawn at once.
+  1  cube       6 faces in three colours; flat shading
+  2  pyramid    4 sides and a base; flat
+  3  torus      a ring of 600 triangles; smooth
+  4  sphere     484 triangles, in four bands of colour; smooth
+  5  texture    the cube with an 8x8 checkerboard mapped on its faces
+
+Keys
+----
+  Left Right Up Down   turn the camera round the scene, 5 degrees a press;
+                       up and down stop at 75 degrees above or below
+  +  =                 zoom in            -  _   zoom out
+  Space                pause or go on with the spin
+  S                    shading: flat (each triangle one colour) or smooth
+                       (colours blended across it); S in wireframe mode
+                       changes what comes back when W is pressed again
+  W                    wireframe: only the edges of the triangles that
+                       face the camera (a square face shows its diagonal)
+  L                    the light turns with the camera (the start), or
+                       stays where it is in the world
+  R                    half resolution on or off (below)
+  1 ... 5              the scenes above
+  Home                 the camera back to where it started (the scene
+                       and the switches stay)
+  Q  Ctrl-Q            close the window (also the X button and Alt+Q)
+Esc does nothing. The desktop's own keys (Alt+...) work as everywhere.
+
+The mouse (mouse.txt)
+---------------------
+  left button, drag     turn the camera: the scene follows the pointer
+  right or middle drag  move the scene across the window (pan)
+  wheel                 zoom (away from you zooms in)
+A drag stays with the button that began it until that button is let go.
+
+The status row
+--------------
+  52 fps  4 tris  flat  640x480                 arrows orbit  +/- zoom ...
+On the left: how many frames are drawn a second, how many triangles were
+drawn (those that face the camera and are not cut away), the shading
+(flat, smooth or wireframe) and the size the picture is drawn at. Then, if
+they apply, "half resolution", "light fixed", and, in place of the frame
+rate, "paused". The numbers change about twice a second ("- fps" until the
+first one). On the right the keys are listed as far as they fit: all of
+them from about 90 columns, shorter lists below that, none under about 65.
+
+Speed and half resolution
+-------------------------
+At most 50 frames a second are drawn, 10 in a window that does not have
+the keyboard (it keeps turning, more slowly), so the demo leaves the rest
+of the computer's time to everything else. If the rate stays under 15
+frames a second for two half-second measurements in a row, the picture is
+drawn at half the viewport's width and height and each pixel is shown
+twice, which takes a quarter of the work; the status row says "half
+resolution". That is not undone by itself. R switches it by hand, and
+after R the demo never changes the size on its own again. A window without
+the keyboard is never halved for its slower rate.
+Measured in QEMU on the PC the system was built on (a real computer will
+differ): without the 50 frames limit the cube drew about 340 frames a
+second in the 640x480 viewport, the sphere about 210, the checkerboard
+cube about 90; in a maximised window at 1024x768 (a 1024x688 viewport)
+about 120, 90 and 45. At 3840x2160 the desktop's own copying to the
+screen is what limits it (about 12 frames a second) and the demo goes to
+half resolution.
+
+How it draws
+------------
+The renderer works only with whole numbers (16.16 fixed point), so it
+needs no floating point unit and draws the same picture on every
+computer. Each frame it turns and moves the shape, lights it (flat: one
+brightness for each triangle from the direction it faces; smooth: a
+brightness for each corner, blended across the triangle), cuts what is
+behind the camera, throws away triangles that face away, and fills the
+rest with a depth buffer, so a nearer face always hides a farther one,
+whatever the order. The picture is made in memory and then put into the
+window's pixel layer (hardware.txt, "Window surfaces"), a row at a time.
+It needs 4 bytes for each pixel of the viewport for the picture and 4 more
+for the depth buffer (a quarter of that at half resolution); a window the
+memory cannot hold at all says "not enough memory for the picture" on its
+status row until it is made smaller. Closing a 3D window gives all of it
+back.
+Over a serial terminal a 3D window shows only its status row, as a
+picture cannot be sent there.
+Limits of the renderer: 65,535 vertices and 100,000 triangles in one
+drawing, textures up to 4096 by 4096 pixels.

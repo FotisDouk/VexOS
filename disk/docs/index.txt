@@ -23,7 +23,10 @@ Using the system
                          jobs, fg, kill, and how they end.
   commands/screen.txt    display theme: resolutions, text size, colors,
                          wallpaper and accent
-  commands/images.txt    view gview paint: show and draw pictures (BMP)
+  commands/images.txt    view gview paint: show and draw pictures (BMP);
+                         3d: the 3D demo in a window
+  3d.txt                 The 3D demo: the scenes, the keys and the mouse,
+                         the status row, speed, how it draws.
   desktop.txt            The desktop: windows (move, resize, snap), icons,
                          the Start menu, taskbar, Alt+Tab, the desktop's
                          keys, serial; the text desktop in its own part.

@@ -1,6 +1,8 @@
 PICTURE COMMANDS
 ================
 
+(The 3d command, which opens the 3D demo in a window, is described last.)
+
 Two commands show a picture from a BMP file (what is read, and how the
 pictures are drawn: images.txt). Both take the whole screen, like the
 editors: the last row is a status bar, and Esc, Q or Ctrl-Q leave and
@@ -224,3 +226,15 @@ instead (with PgUp/PgDn zoom and WASD pan on a very wide bar, and without
 "Middle pan" on a bar under 68 columns). While the pen is down, a corner
 is set, a drag is in progress or a question is open, it says what the
 keys do now.
+
+3d                                  the 3D demo, in a window
+-------------------------------------------------------------------
+  3d [scene]
+Opens the 3D demo: a lit, shaded shape that turns by itself and that you
+can orbit, zoom, shade differently and see as wires (3d.txt). scene is
+cube (the default), pyramid, torus, sphere or texture, or a digit from 1
+to 5. It needs the windowed desktop: it opens a window of its own and the
+prompt comes back at once; anywhere else it says "3d: needs the desktop".
+The Start menu's 3D Demo opens the same window. Examples:
+  3d
+  3d sphere

@@ -100,8 +100,11 @@ On the windowed desktop
   toast above the tray      a click removes it
   Task Manager              click chooses a task, double-click shows it,
                             the wheel and the scroll bar scroll
+  3D Demo (3d.txt)          a left drag turns the camera, a right or
+                            middle drag moves the scene, the wheel zooms
 The right and middle buttons do nothing elsewhere, and the wheel does
-nothing outside paint, the Files window and the Task Manager.
+nothing outside paint, the Files window, the Task Manager and the 3D
+Demo.
 
 On the text desktop
 -------------------

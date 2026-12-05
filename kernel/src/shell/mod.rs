@@ -482,6 +482,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "view", &[], "<file>", "show a picture (.bmp) with colored characters", cmd_view)
         .opts(&[opt!('n', "no-dither", "no dithering: the nearest of the 16 colors only")]),
     cmd(V, "gview", &[], "<file>", "show a picture (.bmp) in true color (graphics modes)", cmd_gview),
+    cmd(V, "3d", &[], "[scene]", "open the 3D demo in a window (desktop): cube, pyramid, torus, sphere, texture", cmd_3d),
     cmd(V, "paint", &[], "[file]", "draw pictures with the keyboard and mouse (.bmp)", cmd_paint)
         .opts(&[opt!('s', "size" = "WxH", "the size of a new picture (default 64x40)")]),
     cmd(Y, "peek", &[], "<addr> [len]", "hex dump of memory (default 64 bytes)", cmd_peek).opts(&[

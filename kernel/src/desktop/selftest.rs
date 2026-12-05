@@ -321,10 +321,116 @@ mod live {
         assert!(task::list().iter().all(|t| t.slot == task::BOOT), "every window's task ended");
         fs::with(|fs| fs.remove(NAME, false)).unwrap();
     }
+
+    /// The pixels of row `y` of a window's layer.
+    fn layer_row(slot: usize, y: usize) -> alloc::vec::Vec<u32> {
+        let Some((w, _)) = console::surface_size(slot) else { return alloc::vec::Vec::new() };
+        let mut row = alloc::vec![0u32; w];
+        let n = console::copy_pixels(slot, 0, y, &mut row);
+        row.truncate(n);
+        row
+    }
+
+    /// The pixels of a viewport row sample: a sum over rows through the middle.
+    fn picture_sum(slot: usize) -> u64 {
+        let Some((_, h)) = console::surface_size(slot) else { return 0 };
+        (0..9).flat_map(|k| layer_row(slot, h / 2 + k * 8 - 32)).map(|p| p as u64).sum()
+    }
+
+    /// The 3D Demo on the real desktop: `3d` and the Start menu's launch open a window of
+    /// the right size that draws and spins, keys and scenes reach it, two demos and paint draw
+    /// side by side, closing frees what they took, and `3d torus` opens the torus.
+    pub fn demo_windows() {
+        use crate::demo3d::{self, Scene};
+        let mut wm = Manager::start().expect("the windowed desktop starts");
+        alt(b't');
+        until(&mut wm, "a terminal window", |wm| wm.desk.focused.is_some());
+        let term = focused(&wm).unwrap().0;
+        until(&mut wm, "the prompt", |_| rows_with(term, "/>") == 1);
+        let used_before = crate::heap::stats().used;
+
+        // `3d` in a terminal: its own window, the prompt is back at once
+        type_text("3d
+");
+        let cube = window_named(&mut wm, demo3d::TITLE, term);
+        until(&mut wm, "the prompt back", |_| rows_with(term, "/>") == 2);
+        until(&mut wm, "the window's own size", |_| console::screen_size(cube) == Some(demo3d::GRID));
+        until(&mut wm, "the pixel layer", |_| console::has_surface(cube));
+        let cell = console::cell_px();
+        assert_eq!(console::surface_size(cube), Some((demo3d::GRID.0 * cell.0, demo3d::GRID.1 * cell.1)));
+        let (w, h) = console::surface_size(cube).unwrap();
+        let bg = demo3d::Colors::current().bg;
+        // the cube is in the middle of the viewport, the background around it
+        until(&mut wm, "the cube drawn", |_| layer_row(cube, h / 2).iter().any(|&p| p != bg) && layer_row(cube, 2).first() == Some(&bg));
+        let row = layer_row(cube, h / 2);
+        assert_eq!(row.len(), w);
+        assert_eq!((row[2], row[w - 3]), (bg, bg), "the background at the sides");
+        // it spins: the picture changes by itself
+        let first = picture_sum(cube);
+        until(&mut wm, "the picture changing", |_| picture_sum(cube) != first);
+        // the status row shows the numbers, and the keys reach the window
+        until(&mut wm, "the status row", |_| rows_with(cube, "tris") == 1 && rows_with(cube, "flat") == 1);
+        type_text("w");
+        until(&mut wm, "wireframe", |_| rows_with(cube, "wireframe") == 1);
+        type_text("w");
+        type_text("r");
+        until(&mut wm, "half resolution", |_| rows_with(cube, "half resolution") == 1);
+        type_text("r");
+        until(&mut wm, "full size", |_| rows_with(cube, "half resolution") == 0 && rows_with(cube, "320x240") == 0);
+        type_text("3");
+        until(&mut wm, "smooth torus", |_| rows_with(cube, "smooth") == 1);
+        type_text(" ");
+        until(&mut wm, "paused", |_| rows_with(cube, "paused") == 1);
+
+        // a second demo (the Start menu's launch, on the sphere) and paint: all draw
+        let sphere = launch(Launch::Demo3d(Scene::Sphere)).ok().expect("a second demo");
+        assert_eq!(window_named(&mut wm, demo3d::TITLE, term), sphere);
+        until(&mut wm, "the sphere drawn", |_| console::has_surface(sphere) && layer_row(sphere, h / 2).iter().any(|&p| p != bg));
+        let painter = launch(Launch::Paint(None)).ok().expect("paint");
+        until(&mut wm, "paint's layer", |_| console::has_surface(painter));
+        let a = picture_sum(sphere);
+        until(&mut wm, "the sphere going on", |_| picture_sum(sphere) != a);
+        until(&mut wm, "paint's canvas", |_| picture_sum(painter) != 0);
+        // the paused demo does not change
+        let frozen = picture_sum(cube);
+        for _ in 0..30 {
+            wm.step();
+            pit::sleep_ms(10);
+        }
+        assert_eq!(picture_sum(cube), frozen, "paused");
+
+        // closing the three frees what they took (to within 64 KiB)
+        close_focused(&mut wm, 3);
+        close_focused(&mut wm, 2);
+        let win = wm.desk.windows.iter().find(|w| w.slot == cube).map(|w| w.id).expect("the first demo's window");
+        wm.desk.focus(Some(win));
+        close_focused(&mut wm, 1);
+        for _ in 0..20 {
+            wm.step();
+            pit::sleep_ms(10);
+        }
+        crate::task::reap();
+        let used_after = crate::heap::stats().used;
+        let drift = used_after.abs_diff(used_before);
+        assert!(drift < 64 * 1024, "the heap changed by {drift} bytes after closing the demos and paint");
+        assert_eq!(focused(&wm).map(|f| f.0), Some(term));
+
+        // `3d torus` and a bad name, typed in the terminal
+        type_text("3d torus
+");
+        let torus = window_named(&mut wm, demo3d::TITLE, term);
+        until(&mut wm, "the torus", |_| rows_with(torus, "smooth") == 1);
+        close_focused(&mut wm, 1);
+        type_text("3d cone
+");
+        until(&mut wm, "the error", |_| rows_with(term, "not a scene") == 1);
+        wm.leave();
+        assert!(task::list().iter().all(|t| t.slot == task::BOOT), "every window's task ended");
+    }
 }
 
 #[cfg(feature = "qemu-test")]
-pub use live::apps_in_windows;
+pub use live::{apps_in_windows, demo_windows};
 
 fn entry(name: &str, kind: FileType, size: u32) -> Entry {
     Entry { name: String::from(name), kind, size }

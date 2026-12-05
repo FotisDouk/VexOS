@@ -58,6 +58,8 @@ Things to try
                            Start menu (Alt+S), Alt+T a new terminal,
                            Alt+Tab; Ctrl-Q on the wallpaper leaves
                            (desktop.txt; 'desktop -t' is the text desktop)
+  3d                       the 3D demo: a lit shape that turns in a window
+                           of its own (desktop only; 3d.txt)
   clock                    a program that shows the time every second;
                            on the desktop it keeps running in the
                            background (Ctrl-C stops it)
