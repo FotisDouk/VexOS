@@ -60,7 +60,10 @@ The wallpaper is black, or a picture of your choice:
 shows one of the three samples (sunset.bmp, aurora.bmp, sea.bmp in
 /pictures/wallpapers), and 'theme wallpaper.mode fill|fit|center|tile'
 says how it covers the screen (commands/screen.txt); 'theme wallpaper
-none' is black again. 'display' and 'theme' work on the
+none' is black again.
+Changing desktop turns a cube; windows grow and fade as they open and
+close and fly to their taskbar button ('theme effects all|windows|off').
+Any key or click ends the effect at once. 'display' and 'theme' work on the
 desktop: everything is laid out and drawn again at once, and every window
 is kept (those that no longer fit are moved or made smaller). 'display
 text' is refused ("leave the desktop first"), and so is a size and text

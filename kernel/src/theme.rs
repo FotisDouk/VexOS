@@ -150,6 +150,7 @@ pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("accent", "#rrggbb", "the one accent colour (focus ring, Start mark)"),
     ("wallpaper", "none <file.bmp>", "the windowed desktop's picture (none: black)"),
     ("wallpaper.mode", "fill fit center tile", "how the picture covers the screen"),
+    ("effects", "all windows off", "3D desktop effects: all, window animations only, or none"),
 ];
 
 /// The own byte of a text-colour-only item that follows its base (`content.dim`, `menu.dim`):
@@ -204,6 +205,7 @@ pub struct Theme {
     pub accent: [u8; 3],
     pub wallpaper: Wallpaper,
     pub wallpaper_mode: WallpaperMode,
+    pub effects: crate::wm::effects::Level,
 }
 
 impl Theme {
@@ -269,6 +271,7 @@ impl Theme {
         accent: [0xB7, 0x94, 0xFF],
         wallpaper: Wallpaper::None,
         wallpaper_mode: WallpaperMode::Fill,
+        effects: crate::wm::effects::Level::All,
     };
 
     /// The classic looks (D-012, D-019): a black windowed desktop, light grey chrome, navy title
@@ -329,6 +332,7 @@ impl Theme {
         accent: [0x3A, 0x78, 0xE0],
         wallpaper: Wallpaper::None,
         wallpaper_mode: WallpaperMode::Fill,
+        effects: crate::wm::effects::Level::All,
     };
 
     /// The full color byte of `item` (foreground-only items get their base's background).
@@ -509,7 +513,11 @@ impl Theme {
                 self.wallpaper_mode = WallpaperMode::from_name(word)
                     .ok_or_else(|| String::from("wallpaper.mode: say fill, fit, center or tile"))?
             }
-            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper" | "wallpaper.mode", _) => {
+            ("effects", [word]) => {
+                self.effects = crate::wm::effects::Level::from_name(word)
+                    .ok_or_else(|| String::from("effects: say all, windows or off"))?
+            }
+            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper" | "wallpaper.mode" | "effects", _) => {
                 return Err(format!("{name}: give one value"))
             }
             _ => return Err(format!("unknown setting: {name} (see 'theme')")),
@@ -544,6 +552,7 @@ impl Theme {
             }
             "wallpaper" => String::from(self.wallpaper.path().unwrap_or("none")),
             "wallpaper.mode" => String::from(self.wallpaper_mode.name()),
+            "effects" => String::from(self.effects.name()),
             _ => return None,
         })
     }

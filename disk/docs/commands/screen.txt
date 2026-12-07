@@ -178,6 +178,10 @@ Options:
                      fit (scaled to fit, centered, black bars), center
                      (its own size, centered) or tile (its own size,
                      repeated from the top left)
+  effects            3D effects on the windowed desktop: all (at first;
+                     a cube turns when the desktop changes, windows
+                     grow, fade and fly to the taskbar), windows (no
+                     cube) or off. Any key or click ends one at once
 
 The wallpaper:
   theme wallpaper /pictures/wallpapers/sunset.bmp

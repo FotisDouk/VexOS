@@ -390,6 +390,54 @@ impl Compositor {
         ok
     }
 
+    /// Puts `src` (`region`'s size) into the back buffer at `region` and copies that to the
+    /// screen with the pointer, as `frame` does for a damaged rectangle: one frame of an effect
+    /// (`effects.rs`). The caller composes the region again afterwards. False if `out` refused.
+    pub fn present_region(
+        &mut self,
+        region: Rect,
+        src: &[u32],
+        pointer: Option<(i32, i32, Shape)>,
+        out: &mut dyn FnMut(&[u32], usize, (usize, usize, usize, usize)) -> bool,
+    ) -> bool {
+        let screen = Rect::new(0, 0, self.w as i32, self.h as i32);
+        let r = region.intersect(&screen);
+        if r != region || src.len() < (r.w * r.h) as usize {
+            return false;
+        }
+        for y in 0..r.h as usize {
+            let to = (r.y as usize + y) * self.w + r.x as usize;
+            self.back[to..to + r.w as usize].copy_from_slice(&src[y * r.w as usize..][..r.w as usize]);
+        }
+        let new_box = match pointer {
+            Some((x, y, shape)) => pointer::bounds(shape, x, y, self.p.scale).intersect(&screen),
+            None => Rect::EMPTY,
+        };
+        let mut copies = Damage::new();
+        copies.add(r);
+        if pointer != self.pointer {
+            copies.add(self.pointer_box);
+            copies.add(new_box);
+        }
+        let saved = self.save_under(new_box);
+        if let Some((x, y, shape)) = pointer {
+            self.draw_pointer(x, y, shape);
+        }
+        let mut ok = true;
+        for c in copies.iter() {
+            if !out(&self.back, self.w, (c.x as usize, c.y as usize, c.w as usize, c.h as usize)) {
+                ok = false;
+                break;
+            }
+        }
+        if saved {
+            self.restore_under(new_box);
+        }
+        self.pointer = if ok { pointer } else { None };
+        self.pointer_box = if ok { new_box } else { Rect::EMPTY };
+        ok
+    }
+
     fn save_under(&mut self, b: Rect) -> bool {
         if b.is_empty() || (b.w * b.h) as usize > self.under.len() {
             return false;

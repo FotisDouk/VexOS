@@ -9,6 +9,7 @@
 //! changed. Then it sleeps until the next tick or input.
 
 use super::compose::{Compositor, ConsoleCells, Painter};
+use super::effects::{self, Effect, Kind};
 use super::geom::{self, Metrics, Part, Placement};
 use super::pointer::{self, Shape};
 use super::progwin;
@@ -162,7 +163,25 @@ pub struct Manager {
     titles_due: u64,
     /// The task whose program window has the keyboard (`progwin::set_keys`).
     keys_to: Option<usize>,
+    /// The effect playing (`effects.rs`), and how the desktop looked after the last step.
+    fx: Option<Effect>,
+    prev: Prev,
     pub quit: bool,
+}
+
+/// How the desktop looked after the last step: what the effects compare with.
+#[derive(Default)]
+struct Prev {
+    valid: bool,
+    current: usize,
+    view: bool,
+    wins: Vec<PrevWin>,
+}
+
+struct PrevWin {
+    id: u32,
+    bounds: Rect,
+    shown: bool,
 }
 
 /// Runs the windowed desktop until the user leaves it. Errors say why it could not start (the
@@ -244,6 +263,8 @@ impl Manager {
             double: mouse::DoubleClick::new(),
             titles_due: 0,
             keys_to: None,
+            fx: None,
+            prev: Prev::default(),
             quit: false,
         })
     }
@@ -277,7 +298,160 @@ impl Manager {
         self.tell_programs();
         // Free ended tasks only now, after their windows went.
         task::reap();
-        self.compose();
+        if self.fx.is_some() {
+            self.effect_step();
+        } else if !self.start_effect() {
+            self.compose();
+        }
+        self.note_prev();
+    }
+
+    // --- Effects (M7) ---
+
+    /// Ends the effect playing: the real picture is composed again at once.
+    fn end_effect(&mut self) {
+        if let Some(fx) = self.fx.take() {
+            self.desk.damage(fx.region);
+            self.compose();
+        }
+    }
+
+    /// Composes what changed without drawing it on the screen (an effect's end picture).
+    fn compose_silent(&mut self) {
+        let pointer = mouse::pointer().map(|(x, y)| (x, y, self.shape));
+        self.comp.frame(&mut self.desk, &self.ui, &mut ConsoleCells, pointer, &mut |_, _, _| true);
+    }
+
+    fn note_prev(&mut self) {
+        let m = self.desk.m;
+        let screen = Rect::new(0, 0, self.comp.w as i32, self.comp.h as i32);
+        self.prev.valid = self.generation != u64::MAX;
+        self.prev.current = self.desk.current;
+        self.prev.view = self.ui.taskview.is_some();
+        self.prev.wins.clear();
+        for w in &self.desk.windows {
+            let bounds = w.frame(&m).bounds(&m).intersect(&screen);
+            self.prev.wins.push(PrevWin { id: w.id, bounds, shown: self.desk.shown(w) });
+        }
+    }
+
+    /// If the step changed what the screen shows in a way that has an effect, plays it:
+    /// takes the picture before (the back buffer still holds it), composes the change without
+    /// drawing it, takes the picture after, and starts the film. True if it did (the first frame
+    /// is on the screen); false if nothing is to be animated, or the memory is short (the
+    /// change is then instant).
+    fn start_effect(&mut self) -> bool {
+        let level = crate::theme::current().effects;
+        if level == effects::Level::Off || !self.prev.valid || self.generation == u64::MAX || self.comp.w == 0 {
+            return false;
+        }
+        let m = self.desk.m;
+        let screen = Rect::new(0, 0, self.comp.w as i32, self.comp.h as i32);
+        let work = m.work().intersect(&screen);
+        let view = self.ui.taskview.is_some();
+        let (kind, region, ms) = if view != self.prev.view {
+            let kind = Kind::Sprite { win: work, to: effects::scaled(work, 95), appear: view };
+            (kind, work, effects::VIEW_MS)
+        } else if self.desk.current != self.prev.current {
+            if !level.cube() {
+                return false;
+            }
+            (Kind::Cube { dir: if self.desk.current > self.prev.current { 1 } else { -1 } }, work, effects::CUBE_MS)
+        } else if !level.windows() {
+            return false;
+        } else {
+            match self.window_change(screen) {
+                Some(x) => x,
+                None => return false,
+            }
+        };
+        if !Effect::possible(kind, region) {
+            return false;
+        }
+        let Some(a) = effects::snapshot(self.comp.back(), self.comp.w, region) else { return false };
+        self.compose_silent();
+        let Some(b) = effects::snapshot(self.comp.back(), self.comp.w, region) else {
+            // the change is composed but not shown: show it
+            self.desk.damage(region);
+            self.compose();
+            return true;
+        };
+        match Effect::new(kind, region, a, b, pit::uptime_ms(), ms) {
+            Some(fx) => {
+                self.fx = Some(fx);
+                self.effect_step();
+            }
+            None => {
+                self.desk.damage(region);
+                self.compose();
+            }
+        }
+        true
+    }
+
+    /// The first window that opened, closed, was minimised or restored since the last step: its
+    /// effect, region (the window's and, for a fly, its button's) and time.
+    fn window_change(&self, screen: Rect) -> Option<(Kind, Rect, u64)> {
+        let m = self.desk.m;
+        let ids = self.desk.ids_on(self.desk.current);
+        let button = |id: u32| -> Option<Rect> {
+            let at = ids.iter().position(|&i| i == id)?;
+            self.ui.bar_layout(&self.desk, m.screen, ids.len()).button(at)
+        };
+        // closed
+        for p in &self.prev.wins {
+            if p.shown && self.desk.get(p.id).is_none() {
+                let kind = Kind::Sprite { win: p.bounds, to: effects::scaled(p.bounds, effects::POP_PERCENT), appear: false };
+                return Some((kind, p.bounds, effects::WINDOW_MS));
+            }
+        }
+        for w in &self.desk.windows {
+            let now_shown = self.desk.shown(w);
+            let bounds = w.frame(&m).bounds(&m).intersect(&screen);
+            match self.prev.wins.iter().find(|p| p.id == w.id) {
+                // opened
+                None if now_shown => {
+                    let kind = Kind::Sprite { win: bounds, to: effects::scaled(bounds, effects::POP_PERCENT), appear: true };
+                    return Some((kind, bounds, effects::WINDOW_MS));
+                }
+                // minimised or restored: it flies to or from its button
+                Some(p) if p.shown != now_shown && w.desktop == self.desk.current => {
+                    let btn = button(w.id)?.intersect(&screen);
+                    if btn.is_empty() {
+                        return None;
+                    }
+                    let win = if now_shown { bounds } else { p.bounds };
+                    let to = Rect::new(btn.x + btn.w / 2 - win.w / 16, btn.y, (win.w / 8).max(4), (win.h / 8).max(4));
+                    let region = win.union(&to).intersect(&screen);
+                    return Some((Kind::Sprite { win, to, appear: now_shown }, region, effects::FLY_MS));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// One frame of the effect playing, or its end.
+    fn effect_step(&mut self) {
+        let now = pit::uptime_ms();
+        let pointer = mouse::pointer().map(|(x, y)| (x, y, self.shape));
+        let fb_gen = self.fb.fb_gen;
+        let Manager { fx, comp, .. } = self;
+        let Some(e) = fx.as_mut() else { return };
+        if e.done(now) {
+            self.end_effect();
+            return;
+        }
+        e.frame(now);
+        let region = e.region;
+        let ok = comp.present_region(region, e.pixels(), pointer, &mut |buf, pitch, r| display::blit(fb_gen, buf, pitch, r));
+        // a frame that took over 100 ms, or a framebuffer that changed, ends the film
+        if !ok || pit::uptime_ms().saturating_sub(now) > effects::SLOW_MS {
+            if !ok {
+                self.generation = u64::MAX;
+            }
+            self.end_effect();
+        }
     }
 
     fn request(&mut self, r: Request) {
@@ -313,6 +487,8 @@ impl Manager {
     // --- Keys ---
 
     fn key(&mut self, key: Key, from_keyboard: bool) {
+        // a key ends an effect at once, with the final picture
+        self.end_effect();
         if self.ui.question.is_some() {
             if let Some(yes) = self.ui.question_key(&mut self.desk, key) {
                 self.answer(yes);
@@ -528,6 +704,9 @@ impl Manager {
     /// A mouse event: the windows and the controls act on it, then the look follows it
     /// (hover and pressed looks, menus, icon drags, snapping) with what the press held.
     fn mouse(&mut self, event: mouse::Event) {
+        if !matches!(event.action, mouse::Action::Move) {
+            self.end_effect();
+        }
         let before = self.held();
         self.mouse_core(event);
         let held = self.held().or(before);
@@ -707,6 +886,7 @@ impl Manager {
             return;
         }
         self.generation = generation;
+        self.fx = None;
         let Some(fb) = display::desk() else {
             // Text mode under the desktop (refused by `display`): nothing can be drawn.
             self.quit = true;
