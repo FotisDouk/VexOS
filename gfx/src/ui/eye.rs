@@ -47,6 +47,9 @@ pub const SLEEP_AFTER_MS: u64 = 60_000;
 /// How many ways a click can go.
 pub const CLICK_KINDS: u32 = 6;
 
+/// A 4x4 ordered-dither matrix: gradients come out as even patterns, not noise.
+const BAYER: [i64; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
 const MAX_PARTICLES: usize = 56;
 const MAX_RIPPLES: usize = 3;
 
@@ -239,6 +242,8 @@ pub struct Eye {
     blinks_left: u8,
     next_blink: u64,
     next_ember: u64,
+    sacc_at: u64,
+    sacc: (i64, i64),
     awake_at: u64,
     /// 0 awake to 1000 fast asleep.
     sleep: i64,
@@ -272,6 +277,8 @@ impl Eye {
             blinks_left: 0,
             next_blink: 3500,
             next_ember: 600,
+            sacc_at: 1200,
+            sacc: (0, 0),
             awake_at: 0,
             sleep: 0,
         }
@@ -433,6 +440,13 @@ impl Eye {
         let t = now_ms as i64;
         tx += (vnoise(11, t * 1000 / 2600) - 500) * 70 / 500;
         ty += (vnoise(23, t * 1000 / 3100) - 500) * 40 / 500;
+        // now and then the eye makes a tiny jump of its own, as a living one does
+        if now_ms >= self.sacc_at {
+            self.sacc = ((self.rand() % 160) as i64 - 80, (self.rand() % 100) as i64 - 50);
+            self.sacc_at = now_ms + 1200 + (self.rand() % 2800) as u64;
+        }
+        tx += self.sacc.0;
+        ty += self.sacc.1;
         let snapping = now_ms < self.snap_until;
         if snapping {
             (tx, ty) = self.snap_to;
@@ -697,6 +711,7 @@ impl Eye {
         let down = g.ha * (350 + 650 * g.lid / 1000) / 1000 * 62 / 100 * curve / 1000;
         let inside = curve > 0 && v2 >= -up && v2 <= down;
         let dither = (hash(col as u32, row as u32, 0x51) % 1000) as i64;
+        let bayer = BAYER[((row & 3) * 4 + (col & 3)) as usize] * 1000 / 16;
 
         if !inside {
             return self.surround(g, c, col, row, [u2, v2, wa, x2, curve, up, down, dither], frame);
@@ -708,7 +723,9 @@ impl Eye {
             let top = v2 < 0;
             let b = (620 + g.flare / 3 + (vnoise(9, col * 600 + frame / 5) - 500) / 3).clamp(300, 1000);
             let ch = if top { RAMP[(11 + b * 4 / 1000).clamp(11, 15) as usize] } else { b'-' };
-            return Cell { ch, fg: scale(mix(c.ring, c.vein, 520 + g.flare / 4), 450 + b * 550 / 1000) };
+            let rim = mix(c.ring, c.vein, 520 + g.flare / 4);
+            let rim = if top { rim } else { mix(rim, c.sclera, 380) };
+            return Cell { ch, fg: scale(rim, 450 + b * 550 / 1000) };
         }
         // the ball: how much it faces us, and how deep in the shadow of the lids it is
         let r2 = u * u + v * v;
@@ -742,7 +759,9 @@ impl Eye {
             let (tx, ty) = (u - g.rb * 330 / 1000, v - g.rb * 300 / 1000);
             let r2s = (g.rb * 70 / 1000).max(1);
             let k2 = (1000 - ((tx * tx + ty * ty) * 1000 / (r2s * r2s)).min(1000)).max(0);
-            (k * k / 1000 * 900 / 1000).max(k2 * k2 / 1000 * 600 / 1000)
+            let (wx, wy) = ((u - g.rb * 270 / 1000).abs(), (v + g.rb * 200 / 1000).abs());
+            let k3 = ((1000 - wx * 1000 / (g.rb * 150 / 1000).max(1)).max(0) * (1000 - wy * 1000 / (g.rb * 28 / 1000).max(1)).max(0) / 1000) * 550 / 1000;
+            (k * k / 1000 * 900 / 1000).max(k2 * k2 / 1000 * 600 / 1000).max(k3)
         };
         if spec > 40 {
             colour = mix(colour, mix(c.sclera, 0xFFFFFF, 550), spec * 85 / 100);
@@ -750,8 +769,8 @@ impl Eye {
         }
         let b = b.clamp(0, 1000);
         // thin letters look dim, so the middle tones are pushed towards the dense ones
-        let dense = 1000 - (1000 - b) * (1000 - b) / 1000;
-        let level = ((dense * 15 + dither * 7 / 10) / 1000).clamp(1, 15) as usize;
+        let dense = (b + 1000 - (1000 - b) * (1000 - b) / 1000) / 2;
+        let level = ((dense * 15 + bayer * 9 / 10) / 1000).clamp(1, 15) as usize;
         Cell { ch: RAMP[level], fg: scale(colour, 480 + b * 520 / 1000) }
     }
 
@@ -772,6 +791,8 @@ impl Eye {
         let pa = pseudo_angle(p, q);
         // the middle of the iris to its edge
         let s = ((rr - 220) * 1000 / 780).clamp(0, 1000);
+        // the fibres curl a little as they run out
+        let pa = pa + s / 4;
         let base = if s < 330 {
             mix(mix(c.iris, c.sclera, 520), c.iris, s * 1000 / 330)
         } else if s < 850 {
@@ -783,13 +804,19 @@ impl Eye {
         let coarse = vnoise(3, pa * 1000 / 34);
         let fine = vnoise(4, pa * 1000 / 9);
         let flame = vnoise(5, pa * 1000 / 70 + frame * 1000 / 1300);
-        let fibre = (400 + coarse * 4 / 10 + fine * 2 / 10 + flame * 3 / 10).clamp(0, 1000);
+        let fine2 = vnoise(6, pa * 1000 / 5);
+        let crypt = vnoise(7, pa * 1000 / 26 + s * 6);
+        let fibre = (340 + coarse * 3 / 10 + fine * 2 / 10 + fine2 * 2 / 10 + flame * 3 / 10).clamp(0, 1000);
         // a bright collar round the pupil and a ring a third of the way out
         let hot = (1000 - s * 2).max(0);
         let collar = (1000 - (s - 360).abs() * 9).max(0) * 160 / 1000;
         let growth = (tri(s * 7, 1000) - 500) * 90 / 500;
         let halo = if s < 90 { (90 - s) * 3 } else { 0 };
         let mut b = fibre * (1000 - s * 430 / 1000) / 1000 + hot * 280 / 1000 + collar + g.flare * 280 / 1000 + growth - halo;
+        // dark pits in the fibres, like the real thing
+        if crypt > 770 && s > 230 && s < 800 {
+            b = b * 580 / 1000;
+        }
         // the rim of the V glows
         let glow = if rim <= 330 && rim > 0 { (1000 - rim * 3) * 7 / 10 } else { 0 };
         let mut colour = base;
@@ -824,6 +851,13 @@ impl Eye {
             colour = mix(c.vein, c.ring, 300);
             b = b.max(420 + along / 4);
         }
+        // the inner corner is a small pink-hot lump
+        let inner = (-u2).max(0) * 1000 / g.wa_l.max(1);
+        if inner > 760 {
+            let k = ((inner - 760) * 1000 / 240).min(1000);
+            colour = mix(colour, mix(c.vein, c.sclera, 260), k * 7 / 10);
+            b = b.max(500 + k / 3);
+        }
         // the ends of the eye are armoured with small scales
         if along > 640 {
             let k = (along - 640) * 1000 / 360;
@@ -847,7 +881,9 @@ impl Eye {
         let ridge = g.ha * (190 + 120 * squint / 1000) / 1000 * curve.clamp(260, 1000) / 1000;
         if let Some(h) = above.filter(|&h| x2 <= 1320 && h >= 0 && h <= ridge) {
             let k = h * 1000 / ridge.max(1);
-            let scale_b = 560 + (hash((col / 2) as u32, row as u32, 5) % 300) as i64;
+            let lit = (wa - u2).clamp(0, 2 * wa) * 180 / (2 * wa).max(1);
+            let crease = if (col * 2 + row * 3) % 9 == 0 { 220 } else { 0 };
+            let scale_b = 470 + lit - crease + (hash((col / 2) as u32, row as u32, 5) % 300) as i64;
             let ch = if (col + row) & 1 == 0 { b'/' } else { b'\\' };
             let fade = 1000 - k * 6 / 10;
             // the top edge of the brow shines
