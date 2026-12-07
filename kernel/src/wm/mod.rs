@@ -26,6 +26,7 @@
 pub mod compose;
 pub mod context;
 pub mod effects;
+pub mod eyelayer;
 pub mod geom;
 pub mod icons;
 pub mod pointer;

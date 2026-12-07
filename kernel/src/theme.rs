@@ -148,10 +148,34 @@ pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("clock.date", "on off", "the taskbar shows the date"),
     ("cursor", "underline block", "the shape of the cursor"),
     ("accent", "#rrggbb", "the one accent colour (focus ring, Start mark)"),
-    ("wallpaper", "none <file.bmp>", "the windowed desktop's picture (none: black)"),
+    ("wallpaper", "none eye <file.bmp>", "the windowed desktop's picture (none: black)"),
     ("wallpaper.mode", "fill fit center tile", "how the picture covers the screen"),
+    ("eye.sclera", "#rrggbb", "the eye wallpaper: the white of the eye"),
+    ("eye.vein", "#rrggbb", "the eye wallpaper: veins and glitches"),
+    ("eye.iris", "#rrggbb", "the eye wallpaper: the middle of the iris"),
+    ("eye.ring", "#rrggbb", "the eye wallpaper: the iris's edge and the lids"),
+    ("eye.pupil", "#rrggbb", "the eye wallpaper: the V in the iris"),
     ("effects", "all windows off", "3D desktop effects: all, window animations only, or none"),
 ];
+
+/// The names after `eye.`, in the order of `Theme::eye`.
+const EYE_NAMES: [&str; 5] = ["sclera", "vein", "iris", "ring", "pupil"];
+
+/// The eye's colours in each preset: sclera, vein, iris, ring, pupil.
+const EYE_VEX: [[u8; 3]; 5] = [[0xE9, 0xE3, 0xFF], [0x7A, 0x4B, 0xE0], [0xB7, 0x94, 0xFF], [0x4C, 0x22, 0xA8], [0x08, 0x06, 0x12]];
+
+const EYE_CLASSIC: [[u8; 3]; 5] = [[0xF0, 0xF0, 0xF0], [0xC0, 0x30, 0x30], [0x3A, 0x78, 0xE0], [0x1A, 0x3A, 0x80], [0x00, 0x00, 0x00]];
+
+fn eye_for(p: Preset) -> [[u8; 3]; 5] {
+    match p {
+        Preset::Vex => EYE_VEX,
+        Preset::Classic => EYE_CLASSIC,
+        Preset::Dark => [[0xC8, 0xC8, 0xC8], [0x90, 0x28, 0x28], [0x50, 0xA8, 0xA8], [0x20, 0x60, 0x60], [0x00, 0x00, 0x00]],
+        Preset::Light => [[0xFF, 0xFF, 0xFF], [0xD0, 0x50, 0x50], [0x2E, 0x8B, 0x57], [0x1B, 0x5E, 0x3A], [0x10, 0x10, 0x10]],
+        Preset::Amber => [[0xFF, 0xD2, 0x7A], [0xA0, 0x5A, 0x00], [0xFF, 0xB0, 0x00], [0x8A, 0x4B, 0x00], [0x00, 0x00, 0x00]],
+        Preset::Vga => [[0xFF, 0xFF, 0xFF], [0xAA, 0x00, 0x00], [0xFF, 0x30, 0x30], [0x80, 0x00, 0x00], [0x00, 0x00, 0x00]],
+    }
+}
 
 /// The own byte of a text-colour-only item that follows its base (`content.dim`, `menu.dim`):
 /// the colour is worked out from the base pair (`derived`).
@@ -168,6 +192,9 @@ pub const WALLPAPER_PATH_MAX: usize = 200;
 pub enum Wallpaper {
     /// Plain black (the palette's black): the default in every preset.
     None,
+    /// The eye: text-art that follows the pointer (`gfx::ui::eye`), coloured by the `eye.*`
+    /// settings.
+    Eye,
     /// A picture: its absolute path (kept inline so a `Theme` stays `Copy`).
     Picture { len: u8, path: [u8; WALLPAPER_PATH_MAX] },
 }
@@ -186,7 +213,7 @@ impl Wallpaper {
     /// The picture's path, if there is one.
     pub fn path(&self) -> Option<&str> {
         match self {
-            Wallpaper::None => None,
+            Wallpaper::None | Wallpaper::Eye => None,
             Wallpaper::Picture { len, path } => core::str::from_utf8(&path[..*len as usize]).ok(),
         }
     }
@@ -206,6 +233,8 @@ pub struct Theme {
     pub wallpaper: Wallpaper,
     pub wallpaper_mode: WallpaperMode,
     pub effects: crate::wm::effects::Level,
+    /// The eye wallpaper's colours: sclera, vein, iris, ring, pupil.
+    pub eye: [[u8; 3]; 5],
 }
 
 impl Theme {
@@ -272,6 +301,7 @@ impl Theme {
         wallpaper: Wallpaper::None,
         wallpaper_mode: WallpaperMode::Fill,
         effects: crate::wm::effects::Level::All,
+        eye: EYE_VEX,
     };
 
     /// The classic looks (D-012, D-019): a black windowed desktop, light grey chrome, navy title
@@ -333,6 +363,7 @@ impl Theme {
         wallpaper: Wallpaper::None,
         wallpaper_mode: WallpaperMode::Fill,
         effects: crate::wm::effects::Level::All,
+        eye: EYE_CLASSIC,
     };
 
     /// The full color byte of `item` (foreground-only items get their base's background).
@@ -430,6 +461,7 @@ impl Theme {
         let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
         self.palette = p.palette().map(rgb);
         self.accent = rgb(p.accent());
+        self.eye = eye_for(p);
     }
 
     fn find(name: &str) -> Option<&'static ItemInfo> {
@@ -500,6 +532,7 @@ impl Theme {
             ("wallpaper", [word]) if word.eq_ignore_ascii_case("none") || word.eq_ignore_ascii_case("default") => {
                 self.wallpaper = Wallpaper::None
             }
+            ("wallpaper", [word]) if word.eq_ignore_ascii_case("eye") => self.wallpaper = Wallpaper::Eye,
             ("wallpaper", [_, ..]) => {
                 // a path may hold spaces: the words are joined again
                 let path = value.join(" ");
@@ -513,16 +546,26 @@ impl Theme {
                 self.wallpaper_mode = WallpaperMode::from_name(word)
                     .ok_or_else(|| String::from("wallpaper.mode: say fill, fit, center or tile"))?
             }
+            (n, [word]) if n.starts_with("eye.") => {
+                let k = EYE_NAMES.iter().position(|e| *e == &n[4..]).ok_or_else(|| format!("unknown setting: {name} (see 'theme')"))?;
+                self.eye[k] = parse_rgb(word).ok_or_else(|| format!("{name}: not a color value: {word} (use #rrggbb)"))?;
+            }
             ("effects", [word]) => {
                 self.effects = crate::wm::effects::Level::from_name(word)
                     .ok_or_else(|| String::from("effects: say all, windows or off"))?
             }
-            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper" | "wallpaper.mode" | "effects", _) => {
+            ("clock" | "clock.seconds" | "clock.date" | "cursor" | "accent" | "wallpaper" | "wallpaper.mode" | "effects" | "eye.sclera" | "eye.vein" | "eye.iris" | "eye.ring" | "eye.pupil", _) => {
                 return Err(format!("{name}: give one value"))
             }
             _ => return Err(format!("unknown setting: {name} (see 'theme')")),
         }
         Ok(())
+    }
+
+    /// The eye wallpaper's colours.
+    pub fn eye_colors(&self) -> gfx::ui::eye::EyeColors {
+        let c = |k: usize| pack_rgb(self.eye[k]);
+        gfx::ui::eye::EyeColors { sclera: c(0), vein: c(1), iris: c(2), ring: c(3), pupil: c(4) }
     }
 
     /// The value of a setting as `set` takes it.
@@ -550,7 +593,12 @@ impl Theme {
                 let [r, g, b] = self.accent;
                 format!("#{r:02x}{g:02x}{b:02x}")
             }
-            "wallpaper" => String::from(self.wallpaper.path().unwrap_or("none")),
+            "wallpaper" => String::from(if self.wallpaper == Wallpaper::Eye { "eye" } else { self.wallpaper.path().unwrap_or("none") }),
+            n if n.starts_with("eye.") => {
+                let k = EYE_NAMES.iter().position(|e| *e == &n[4..])?;
+                let [r, g, b] = self.eye[k];
+                format!("#{r:02x}{g:02x}{b:02x}")
+            }
             "wallpaper.mode" => String::from(self.wallpaper_mode.name()),
             "effects" => String::from(self.effects.name()),
             _ => return None,
@@ -596,6 +644,10 @@ impl Theme {
         }
         (theme, errors)
     }
+}
+
+fn pack_rgb([r, g, b]: [u8; 3]) -> u32 {
+    (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
 /// `#rrggbb` (or `rrggbb`) as red, green and blue.

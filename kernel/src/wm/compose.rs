@@ -202,6 +202,26 @@ impl<'a> Target<'a> {
         }
     }
 
+    /// The glyph of the character byte at (`x`, `y`) in `fg`, only its set pixels (what is under
+    /// it stays): the eye wallpaper's characters.
+    pub fn glyph(&mut self, x: i32, y: i32, ch: u8, fg: u32) {
+        let (cw, chh) = self.p.cell;
+        let Some((x0, y0, x1, y1)) = self.area(Rect::new(x, y, cw, chh)) else { return };
+        let glyph = &self.p.font[ch as usize * 16..][..16];
+        for py in y0..y1 {
+            let bits = glyph[self.p.row_map[py as i32 as usize - y as usize] as usize];
+            if bits == 0 {
+                continue;
+            }
+            let row = &mut self.buf[py * self.pitch..];
+            for px in x0..x1 {
+                if bits & (0x80 >> self.p.col_map[px - x as usize]) != 0 {
+                    row[px] = fg;
+                }
+            }
+        }
+    }
+
     /// Text in the 8x16 font at the cell size, from (`x`, `y`): set pixels in `fg`, the others
     /// in `bg` (`None` leaves them). Returns the x after the text.
     pub fn text(&mut self, x: i32, y: i32, bytes: &[u8], fg: u32, bg: Option<u32>) -> i32 {

@@ -85,6 +85,9 @@ fn invert(px: u32) -> u32 {
     }
 }
 
+/// The least time between two drawings while the window's size keeps changing.
+const RESIZE_GAP_MS: u64 = 40;
+
 impl Paint {
     /// Reads the screen's size and the theme again (after a change of display mode or theme).
     fn refit(&mut self) {
@@ -110,14 +113,25 @@ impl Paint {
         console::set_cursor_visible(false);
         let mut generation = u64::MAX;
         let mut blink_due = pit::uptime_ms() + BLINK_MS;
+        let mut last_draw = 0u64;
         'run: loop {
             if console::generation() != generation {
                 generation = console::generation();
                 self.refit();
+                // While a window is being dragged to a new size the changes come faster than a
+                // whole drawing can be made: wait a moment, and draw only what the last one asks.
+                let since = pit::uptime_ms().saturating_sub(last_draw);
+                if since < RESIZE_GAP_MS {
+                    pit::sleep_ms(RESIZE_GAP_MS - since);
+                    if console::generation() != generation {
+                        continue;
+                    }
+                }
             }
             // Recorded before drawing: a screen shown meanwhile is noticed at the next wait.
             let seen = (console::shows(), generation);
             self.draw(&grab);
+            last_draw = pit::uptime_ms();
             quit.set_unsaved(self.is_modified());
             let key = input::read_key_until(|| {
                 console::shows() != seen.0 || console::generation() != seen.1 || pit::uptime_ms() >= blink_due
@@ -366,6 +380,13 @@ impl Paint {
         let frame = self.frame();
         // (row, first column, end column) of every part of a row that was written.
         let mut rewritten: Vec<(usize, usize, usize)> = Vec::new();
+        // A whole picture to draw (a new size, or another screen covered it): each row's pixels
+        // are drawn right after its cells, so the window is never blank for more than one row
+        // (the cells wipe the pixels under them, and the screen can be copied at any moment).
+        let full = self.graphics && self.px_full;
+        let mut full_ok = full;
+        let (aw, _) = self.area();
+        let ch = self.cell.1 as i32;
         for r in 0..=bar_row {
             let cells = if r < bar_row { self.row_cells(r, &table, &frame) } else { self.bar_cells() };
             if let Some((c0, c1)) = changed_span(&self.shown[r], &cells) {
@@ -377,10 +398,19 @@ impl Paint {
                 self.shown[r] = cells;
                 rewritten.push((r, c0, c1));
             }
+            if full && r < bar_row {
+                let y = r as i32 * ch;
+                full_ok = full_ok && self.draw_area(0, y, aw, y + ch) && self.draw_swatches(&table, Some(&[r]));
+            }
         }
         grab.set_no_highlight(if self.graphics { None } else { Some(self.canvas_cells()) });
         self.draw_prompt_cursor();
-        if self.graphics {
+        if full {
+            if full_ok {
+                self.px_full = false;
+                self.dirty = Rect::EMPTY;
+            }
+        } else if self.graphics {
             self.draw_pixels(&table, &rewritten);
         } else {
             self.dirty = Rect::EMPTY;

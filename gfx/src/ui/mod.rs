@@ -13,6 +13,7 @@
 pub mod art;
 pub mod deskicon;
 pub mod dialog;
+pub mod eye;
 pub mod menu;
 pub mod preset;
 pub mod startmenu;

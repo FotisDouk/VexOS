@@ -291,6 +291,7 @@ impl Manager {
         self.follow_tasks();
         self.collect_damage();
         self.ui.tick(&mut self.desk);
+        self.ui.follow_eye(&mut self.desk, pit::uptime_ms());
         self.refresh_taskview();
         self.desk.publish();
         self.apply_grids();

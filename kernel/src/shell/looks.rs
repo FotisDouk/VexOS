@@ -341,7 +341,7 @@ pub(super) fn cmd_theme(sh: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdRes
         }
         [name, ref value @ ..] => {
             // a wallpaper picture's path is taken from the current folder
-            let keyword = matches!(value, [w] if w.eq_ignore_ascii_case("none") || w.eq_ignore_ascii_case("default"));
+            let keyword = matches!(value, [w] if w.eq_ignore_ascii_case("none") || w.eq_ignore_ascii_case("default") || w.eq_ignore_ascii_case("eye"));
             let (full, one): (String, [&str; 1]);
             let value: &[&str] = if name.eq_ignore_ascii_case("wallpaper") && !keyword {
                 full = sh.path(&value.join(" "));

@@ -270,6 +270,8 @@ pub struct Ui {
     /// was made from (also when that failed, so it is not tried again every step).
     wall: Option<Prepared>,
     wall_key: Option<picture::Key>,
+    /// The eye wallpaper, while `theme wallpaper eye` is set.
+    eye: Option<super::eyelayer::EyeLayer>,
     font: Option<UiFont<'static>>,
     /// The clock's lines (time, then date) as last drawn.
     clock: Vec<String>,
@@ -441,6 +443,7 @@ impl Ui {
             bar_first: 0,
             bar_seen: (None, 0),
             fixed: false,
+            eye: None,
         }
     }
 
@@ -622,6 +625,16 @@ impl Ui {
                 c.blit(&view, Rect::new(ox - screen.x, oy - screen.y, cw, ch), 0, 0);
             }
         }
+        // the eye (text art) goes over the black and under the icons
+        let (mut c, ox, oy) = match &self.eye {
+            Some(eye) => {
+                drop(c);
+                eye.draw(t);
+                let Some(again) = t.canvas() else { return };
+                again
+            }
+            None => (c, ox, oy),
+        };
         let text = self.text(s, bios);
         let clip = Rect::new(ox, oy, c.width() as i32, c.height() as i32);
         let focused = desk.focused.is_none();
@@ -1197,6 +1210,11 @@ impl Ui {
         match event.action {
             mouse::Action::Down(MouseButton::Left) => {
                 self.press = (x, y);
+                if ui.is_none() && win.is_none() {
+                    if let Some(eye) = &mut self.eye {
+                        eye.click();
+                    }
+                }
                 if let Some(Held::Ui(Hit::Icon(i))) = held {
                     desk.focus(None);
                     let old = self.icons.selected;
@@ -2142,6 +2160,29 @@ impl Ui {
         }
         picture::made(key.wallpaper, key.mode, problem);
         desk.damage_all();
+    }
+
+    /// Keeps the eye wallpaper in step with `theme wallpaper`: made when it is set, made again
+    /// when the work area, the text cell or the `eye.*` colours change, dropped when something
+    /// else is the wallpaper; then moved on to `now_ms`, looking at the pointer.
+    pub fn follow_eye(&mut self, desk: &mut Desk, now_ms: u64) {
+        let t = self.theme();
+        let work = desk.m.work();
+        if self.fixed || t.wallpaper != theme::Wallpaper::Eye {
+            if self.eye.take().is_some() {
+                desk.damage(work);
+            }
+            return;
+        }
+        let colors = t.eye_colors();
+        if !self.eye.as_ref().is_some_and(|e| e.fits(work, desk.m.cell, &colors)) {
+            self.eye = super::eyelayer::EyeLayer::new(work, desk.m.cell, colors, now_ms as u32 ^ 0x5EED);
+            desk.damage(work);
+        }
+        let pointer = self.pointer;
+        if let Some(eye) = &mut self.eye {
+            eye.step(desk, now_ms, pointer);
+        }
     }
 
     /// Asks a y/n question (it takes the keyboard until answered). Everything behind is
