@@ -138,6 +138,17 @@ pub fn open_task_manager() -> Result<usize, CmdError> {
     spawn_sized(super::taskmgr::TITLE, Some(super::taskmgr::GRID), super::taskmgr::run)
 }
 
+/// Opens a model viewer window on the `.obj` file at `path` (absolute), `wire`: as a wireframe.
+/// The file is read first, so a bad one is refused with one line and no window opens.
+pub fn open_model(path: &str, wire: bool) -> Result<usize, CmdError> {
+    if !super::is_windowed() {
+        return Err(CmdError::Message(String::from("model: needs the desktop")));
+    }
+    let name = file_name(path);
+    let viewer = crate::modelview::Viewer::open(path, wire).map_err(|e| CmdError::Message(format!("model: {name}: {e}")))?;
+    spawn_sized(name, Some(crate::modelview::GRID), move || crate::modelview::run(viewer))
+}
+
 /// Opens a 3D Demo window on `scene` (`demo3d.rs`). Only on the windowed desktop.
 pub fn open_demo3d(scene: crate::demo3d::Scene) -> Result<usize, CmdError> {
     if !super::is_windowed() {

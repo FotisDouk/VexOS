@@ -34,6 +34,10 @@ fn file_types() {
     assert_eq!(FileType::from_name("A.BMP"), FileType::Image);
     assert_eq!(FileType::from_name("pic.bmp"), FileType::Image);
     assert_eq!(FileType::Image.label(), "image");
+    assert_eq!(FileType::from_name("Cube.OBJ"), FileType::Model);
+    assert_eq!(FileType::from_name("obj"), FileType::Text);
+    assert!(FileType::Model.is_text() && !FileType::Model.is_runnable() && !FileType::Model.is_system());
+    assert_eq!(FileType::Model.label(), "model");
     assert!(!FileType::Image.is_text() && !FileType::Image.is_runnable() && !FileType::Image.is_system());
     assert_eq!(FileType::from_name("notes"), FileType::Text);
     assert_eq!(FileType::from_name(".vex"), FileType::Text);

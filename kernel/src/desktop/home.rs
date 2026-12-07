@@ -116,6 +116,7 @@ impl Icon {
                 FileType::Boot => ("BOOT", Item::IconBoot),
                 FileType::Raw => ("RAW", Item::IconRaw),
                 FileType::Image => ("IMG", Item::IconImage),
+                FileType::Model => ("OBJ", Item::IconModel),
             },
         }
     }

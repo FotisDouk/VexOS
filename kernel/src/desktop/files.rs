@@ -68,6 +68,7 @@ pub fn type_label(t: FileType) -> &'static str {
         FileType::Boot => "Boot",
         FileType::Raw => "Raw",
         FileType::Image => "Picture",
+        FileType::Model => "Model",
     }
 }
 

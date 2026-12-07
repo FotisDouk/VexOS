@@ -78,6 +78,14 @@ pub(super) fn cmd_3d(_: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResult {
     Ok(())
 }
 
+/// `model [-w] <file.obj>`: opens the model in a window of its own (the windowed desktop only;
+/// the prompt comes back at once).
+pub(super) fn cmd_model(shell: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResult {
+    let [file] = a.pos[..] else { return Err(CmdError::Usage) };
+    crate::desktop::launch::open_model(&shell.path(file), a.has('w'))?;
+    Ok(())
+}
+
 /// How long `display` waits for the answer to "keep this mode?" before going back.
 const KEEP_SECONDS: u64 = 15;
 

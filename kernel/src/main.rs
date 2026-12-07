@@ -13,6 +13,7 @@ mod clock;
 mod console;
 mod cpu;
 mod demo3d;
+mod modelview;
 mod desktop;
 mod display;
 mod editor;

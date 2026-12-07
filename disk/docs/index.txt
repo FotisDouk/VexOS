@@ -25,6 +25,8 @@ Using the system
                          wallpaper and accent
   commands/images.txt    view gview paint: show and draw pictures (BMP);
                          3d: the 3D demo in a window
+  models.txt             The model viewer: 'model', the .obj files it
+                         reads, the keys, the samples in /models.
   3d.txt                 The 3D demo: the scenes, the keys and the mouse,
                          the status row, speed, how it draws.
   desktop.txt            The desktop: windows (move, resize, snap), icons,

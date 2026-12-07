@@ -343,6 +343,9 @@ pub fn open(path: &str, args: &[&str], cwd: &str, edit: bool) -> Result<usize, C
     let name = file_name(path);
     let path = String::from(path);
     let mut grid = None;
+    if kind == FileType::Model && !edit && is_windowed() {
+        return launch::open_model(&path, false);
+    }
     let slot = if kind == FileType::Image && !edit {
         grid = Some(launch::VIEWER_GRID);
         // Real pixels in a graphics mode and in a window, characters in text mode.

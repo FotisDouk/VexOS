@@ -373,6 +373,7 @@ pub fn window_icon(win: &Window) -> gfx::ui::Icon {
     match FileType::from_name(name) {
         FileType::Text if name.contains('.') => A::EDITOR,
         FileType::Image => A::IMAGE_VIEWER,
+        FileType::Model => A::MODEL_VIEWER,
         FileType::Raw | FileType::Kernel | FileType::Boot => A::HEX,
         t @ (FileType::Exe | FileType::Asm | FileType::Script) => icons::file_art(t),
         _ => A::TERMINAL,

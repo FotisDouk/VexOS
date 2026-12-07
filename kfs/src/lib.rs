@@ -175,6 +175,8 @@ pub enum FileType {
     Raw,
     /// `.bmp`: a picture (opened by `view`, `gview` and `paint`).
     Image,
+    /// `.obj`: a 3D model, plain text (opened by `model`).
+    Model,
     Dir,
 }
 
@@ -199,6 +201,8 @@ impl FileType {
             FileType::Raw
         } else if is("bmp") {
             FileType::Image
+        } else if is("obj") {
+            FileType::Model
         } else {
             FileType::Text
         }
@@ -214,13 +218,14 @@ impl FileType {
             FileType::Boot => "boot",
             FileType::Raw => "raw",
             FileType::Image => "image",
+            FileType::Model => "model",
             FileType::Dir => "dir",
         }
     }
 
     /// Shown as text by `rd`; everything else is shown as a hex dump.
     pub fn is_text(self) -> bool {
-        matches!(self, FileType::Text | FileType::Asm | FileType::Script)
+        matches!(self, FileType::Text | FileType::Asm | FileType::Script | FileType::Model)
     }
 
     pub fn is_runnable(self) -> bool {

@@ -1,7 +1,8 @@
 PICTURE COMMANDS
 ================
 
-(The 3d command, which opens the 3D demo in a window, is described last.)
+(The 3d and model commands, which open the 3D demo and a 3D model in a
+window, are described last.)
 
 Two commands show a picture from a BMP file (what is read, and how the
 pictures are drawn: images.txt). Both take the whole screen, like the
@@ -238,3 +239,13 @@ prompt comes back at once; anywhere else it says "3d: needs the desktop".
 The Start menu's 3D Demo opens the same window. Examples:
   3d
   3d sphere
+
+model                               a 3D model, in a window
+-------------------------------------------------------------------
+  model [-w] <file.obj>
+Opens a Wavefront model in a window of its own (models.txt): turn,
+zoom, move, four shadings. -w starts as a wireframe. It needs the
+windowed desktop; the prompt comes back at once. A file that cannot be
+shown is refused with one line, e.g. "model: x.obj: not found".
+  model /models/torus.obj
+  model -w cube.obj

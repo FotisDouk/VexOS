@@ -42,8 +42,8 @@ pub const MAX_PAN: i32 = ONE * 8;
 /// The spin: one turn in this many milliseconds.
 pub const SPIN_MS: i64 = 10_000;
 /// Timer ticks between two frames in the focused window and in the others (100 ticks a second).
-const FOCUS_TICKS: u64 = 2;
-const IDLE_TICKS: u64 = 10;
+pub(crate) const FOCUS_TICKS: u64 = 2;
+pub(crate) const IDLE_TICKS: u64 = 10;
 /// Under this many frames a second the render size is halved by itself (twice in a row).
 pub const SLOW_FPS: u32 = 15;
 /// How long frames are counted for the rate, in milliseconds.
@@ -297,13 +297,13 @@ impl Demo {
 
     // --- Input ---
 
-    fn orbit(&mut self, yaw: i32, pitch: i32) {
+    pub(crate) fn orbit(&mut self, yaw: i32, pitch: i32) {
         self.yaw = self.yaw.wrapping_add(yaw) & (ONE - 1);
         self.pitch = self.pitch.saturating_add(pitch).clamp(-MAX_PITCH, MAX_PITCH);
         self.dirty = true;
     }
 
-    fn zoom(&mut self, closer: bool) {
+    pub(crate) fn zoom(&mut self, closer: bool) {
         let d = self.dist as i64;
         let d = if closer { d * 7 / 8 } else { d * 8 / 7 };
         self.dist = d.clamp(MIN_DIST as i64, MAX_DIST as i64) as i32;
@@ -311,7 +311,7 @@ impl Demo {
     }
 
     /// Moves the target by `dx` pixels to the camera's right and `dy` pixels up.
-    fn pan(&mut self, dx: i32, dy: i32) {
+    pub(crate) fn pan(&mut self, dx: i32, dy: i32) {
         let h = self.view.1.max(1) as i64;
         // the world size of a pixel at the target: 2 * dist * tan(30 degrees) / height
         let per_pixel = ((self.dist as i64 * 75_674) >> 16) / h;
@@ -588,7 +588,7 @@ impl Demo {
 
 /// Sends `frame` to the window's layer at the viewport's top left, doubling each pixel when it
 /// was drawn at half size. False if the window has no layer (or it was just replaced).
-fn upload(frame: &Bitmap, view: (usize, usize), half: bool) -> bool {
+pub(crate) fn upload(frame: &Bitmap, view: (usize, usize), half: bool) -> bool {
     let (w, h) = view;
     let fw = frame.width();
     if !half {
@@ -623,7 +623,7 @@ fn upload(frame: &Bitmap, view: (usize, usize), half: bool) -> bool {
 
 /// Makes `frame` the size the demo draws at; false (with `demo.problem` set) if the memory for
 /// it is not there. Tries half size before giving up.
-fn fit_frame(demo: &mut Demo, frame: &mut Option<Bitmap>) -> bool {
+pub(crate) fn fit_frame(demo: &mut Demo, frame: &mut Option<Bitmap>) -> bool {
     loop {
         let (w, h) = demo.render_size();
         if frame.as_ref().is_some_and(|f| (f.width(), f.height()) == (w, h)) {

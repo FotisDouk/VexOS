@@ -319,5 +319,6 @@ pub fn file_art(t: FileType) -> gfx::ui::Icon {
         FileType::Boot => A::BOOT,
         FileType::Raw => A::RAW,
         FileType::Image => A::PICTURE,
+        FileType::Model => A::MODEL,
     }
 }

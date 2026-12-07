@@ -1,0 +1,51 @@
+THE MODEL VIEWER
+================
+
+Opens a 3D model from a Wavefront .obj file in a window of its own,
+lit and shaded, drawn by the system's own software renderer. It runs on
+the windowed desktop (desktop.txt) only.
+
+Starting it
+-----------
+  model [-w] <file.obj>   from a terminal window; the prompt comes back
+                          at once. -w starts as a wireframe.
+  Enter or double-click on an .obj file (the Files window, the
+  desktop icons); the .obj icon is labelled OBJ.
+Anywhere else 'model' says "model: needs the desktop". A file that
+cannot be shown is refused with one line and no window opens:
+  model: x.obj: not found
+  model: x.obj: no faces found
+  model: x.obj: line 12: bad number
+  model: x.obj: face on line 40 uses vertex 9000 but there are only 8
+  model: x.obj: 120000 triangles is too many (at most 100000)
+  model: x.obj: 300001 vertices is too many (at most 300000)
+  model: x.obj: not enough memory
+The file may be at most 16 MiB. Three samples are in /models: cube.obj,
+sphere.obj and torus.obj.
+
+The keys
+--------
+  arrows          turn the model (or drag with the left button)
+  W A S D         move it (or drag with the right or middle button)
+  + -             zoom in and out (or the wheel)
+  R               back to the start view
+  Space           slow turning on or off
+  1 flat   2 smooth   3 wireframe   4 solid with wires
+  I               the info row: name, vertices, triangles, size, speed
+  N  P            the next and the previous .obj file of the folder
+                  (by name, wrapping); if it cannot be read, the row
+                  says why and the model stays
+  Q  Ctrl-Q  Esc  close the window
+  Alt+F           full screen (desktop.txt)
+The model is centred and scaled to fit. Up is +Y. It is smooth-shaded
+if the file has normals, else flat; vertex colours (v x y z r g b on
+every vertex) are used if the file has them, else the theme's accent.
+
+What is read
+------------
+v (with an optional 4th number and r g b), vn, and f with v, v/vt,
+v//vn or v/vt/vn corners, positive or negative indices, any polygon
+of 3 or more corners (cut into triangles). Comments and o, g, s, vt,
+mtllib, usemtl, l and p lines are skipped. There are no materials or
+textures. A .obj is plain text: 'rd' prints it and 'edit' opens the
+text editor.

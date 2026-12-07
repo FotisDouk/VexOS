@@ -67,6 +67,7 @@ pub fn run() {
     test_only("the 3D Demo", demo3d::run);
     test_only("windows of programs", program_windows);
     test_only("desktop effects", crate::wm::effects::check);
+    test_only("model viewer", crate::modelview::check);
     test_only("shell tokenizer", shell_tokenizer);
     test_only("shell commands", shell_commands);
     test_only("shell options", shell_options);
