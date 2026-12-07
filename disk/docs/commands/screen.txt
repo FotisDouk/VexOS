@@ -179,21 +179,25 @@ Options:
                      (its own size, centered) or tile (its own size,
                      repeated from the top left)
                      'theme wallpaper eye' is the eye (see below)
-  eye.sclera         the eye wallpaper's colors, each #rrggbb: the white
-  eye.vein           of the eye, its veins and glitches, the middle of
-  eye.iris           the iris, the iris's edge and the lids, and the V
-  eye.ring           in the iris. Each preset has its own; the vex
-  eye.pupil          eye is purple and white
+  eye.sclera         the eye wallpaper's colors, each #rrggbb: the
+  eye.vein           brightest light, the glow (brow, veins, embers),
+  eye.iris           the middle of the iris, its edge and the lids,
+  eye.ring           and the V in the iris. Each preset has its own;
+  eye.pupil          the vex eye is violet, magenta and white
   effects            3D effects on the windowed desktop: all (at first;
                      a cube turns when the desktop changes, windows
                      grow, fade and fly to the taskbar), windows (no
                      cube) or off. Any key or click ends one at once
 
-The eye: 'theme wallpaper eye' makes the desktop's background a living eye
-drawn in colored text. It follows the pointer slowly and smoothly, blinks,
-glitches now and then, and goes to sleep (lids down, z Z drifting up) when
-the pointer has not moved for a minute; moving the pointer wakes it. A click
-on the wallpaper makes the pupil (a V) flinch and the picture glitch.
+The eye: 'theme wallpaper eye' makes the desktop's background a dragon's
+eye drawn in colored text: scaled lids, a spiked brow, a glowing iris of
+burning fibres, a V-shaped pupil and embers rising from it. It follows the
+pointer slowly and smoothly, blinks slowly, and goes to sleep (lids down,
+z Z drifting up) when the pointer has not moved for a minute; moving the
+pointer wakes it. A click on the wallpaper makes it react, differently each
+time: it flinches (the V narrows), a shock wave runs out from the click,
+embers burst from it, the pupil blooms wide, it glares (lids narrow, brow
+spikes rise, the iris burns white-hot), or it snaps its gaze to the click.
   theme wallpaper eye
   theme eye.iris #ff3030
   theme wallpaper none

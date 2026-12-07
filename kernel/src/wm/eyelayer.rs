@@ -43,10 +43,12 @@ impl EyeLayer {
         self.next.saturating_sub(FRAME_MS)
     }
 
-    /// A click on the wallpaper.
-    pub fn click(&mut self) {
-        self.eye.click();
-        self.eye.wake(self.last_ms());
+    /// A click on the wallpaper at pixel (`x`, `y`).
+    pub fn click(&mut self, x: i32, y: i32) {
+        let now = self.last_ms();
+        let gx = (x - self.origin.0) as i64 * 1000 / self.cell.0 as i64;
+        let gy = (y - self.origin.1) as i64 * 2000 / self.cell.1 as i64;
+        self.eye.click(now, gx, gy);
         self.next = 0;
     }
 

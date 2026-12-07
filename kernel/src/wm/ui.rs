@@ -1212,7 +1212,7 @@ impl Ui {
                 self.press = (x, y);
                 if ui.is_none() && win.is_none() {
                     if let Some(eye) = &mut self.eye {
-                        eye.click();
+                        eye.click(x, y);
                     }
                 }
                 if let Some(Held::Ui(Hit::Icon(i))) = held {
