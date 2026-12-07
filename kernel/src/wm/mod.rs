@@ -8,7 +8,8 @@
 //!   has attached it (`job.rs`; closing that window detaches it, and leaving the desktop closes
 //!   no job). A screen is resized to its window's client area (`console::resize_screen`), so
 //!   terminals, editors and programs run unchanged. The window table (`Desk`) belongs to the
-//!   manager; other tasks reach it through `request`.
+//!   manager; other tasks reach it through `request`. A `.vex` program may also open one window
+//!   of its own (`progwin.rs`, `vexwin.rs`): a pixel client it draws and presents, with events.
 //! * **Drawing** (`compose.rs`): everything is composed into a back buffer in RAM, only the
 //!   damaged rectangles, and copied to the framebuffer (`display::blit`). Screens note their
 //!   changed cells (`console::take_damage`), the compositor draws those cells' glyphs.
@@ -27,6 +28,7 @@ pub mod context;
 pub mod geom;
 pub mod icons;
 pub mod pointer;
+pub mod progwin;
 pub mod run;
 pub mod runbox;
 pub mod selftest;
@@ -308,13 +310,13 @@ pub fn command(key: Key) -> Option<Command> {
 
 // --- The window table ---
 
-/// A window: a task's screen shown in a frame.
+/// A window: a task's screen shown in a frame, or a `.vex` program's own window.
 #[derive(Clone, Debug)]
 pub struct Window {
     /// Never 0, never reused while the desktop runs.
     pub id: u32,
-    /// The task whose screen this is: its slot, and its id (a slot is reused by a new task as
-    /// soon as the old one is freed, the id never).
+    /// The task whose screen this is (or whose program opened it): its slot, and its id (a slot
+    /// is reused by a new task as soon as the old one is freed, the id never).
     pub slot: usize,
     pub task: u32,
     pub title: String,
@@ -324,10 +326,16 @@ pub struct Window {
     pub desktop: usize,
     /// The rectangle when `place` is `Normal` (kept while maximised, snapped or full screen).
     pub normal: Rect,
-    /// The client shows text cells (every window in this milestone).
+    /// The client shows text cells (every window but a program's).
     pub cells: bool,
     /// Where the compositor last drew the cursor (row, column), to redraw that cell.
     pub cursor: Option<(usize, usize)>,
+    /// A `.vex` program's window (`progwin`): its serial. Its client is pixels, not the task's
+    /// screen; a task may have both.
+    pub program: Option<u32>,
+    /// The user cannot change its size (a program's window opened without "resizable"): its
+    /// edges do not resize it, and it is not maximised, snapped or made full screen.
+    pub fixed: bool,
 }
 
 impl Window {
@@ -371,6 +379,9 @@ pub fn desktop_name(i: usize) -> String {
 
 /// The default client of a new window, in cells (the design's 80 x 25 terminal).
 pub const DEFAULT_GRID: (usize, usize) = (80, 25);
+
+/// The most windows the table holds (program windows are refused beyond it).
+pub const MAX_WINDOWS: usize = 64;
 
 /// All windows of the desktop, their order and the focus. Pure apart from the screen sizes,
 /// which it lists in `grids` for the manager to apply (`console::resize_screen`).
@@ -436,9 +447,14 @@ impl Desk {
         self.windows.iter().find(|w| w.id == id)
     }
 
-    /// The window of the task with id `task`.
+    /// The window of the task with id `task` (its screen's, not its program's).
     pub fn by_task(&self, task: u32) -> Option<u32> {
-        self.windows.iter().find(|w| w.task == task).map(|w| w.id)
+        self.windows.iter().find(|w| w.task == task && w.program.is_none()).map(|w| w.id)
+    }
+
+    /// The window of the program in task slot `slot` with this serial.
+    pub fn by_program(&self, slot: usize, serial: u32) -> Option<u32> {
+        self.windows.iter().find(|w| w.slot == slot && w.program == Some(serial)).map(|w| w.id)
     }
 
     pub fn focused_window(&self) -> Option<&Window> {
@@ -518,9 +534,42 @@ impl Desk {
             normal: geom::clamp_move(&self.m, Rect::new(x, y, w, h)),
             cells: true,
             cursor: None,
+            program: None,
+            fixed: false,
         });
         let at = self.windows.len() - 1;
         self.note_grid(at);
+        self.mru.insert(0, id);
+        self.focus(Some(id));
+        id
+    }
+
+    /// Opens the window of the program in task `task` (in `slot`), window `serial` of that
+    /// slot: a client of `client` pixels (made to fit the work area), cascaded, on top and
+    /// focused. Returns its id.
+    pub fn open_program(&mut self, slot: usize, task: u32, serial: u32, title: &str, client: (usize, usize), fixed: bool) -> u32 {
+        let m = self.m;
+        let cw = (client.0.min(progwin::MAX_SIDE) as i32).saturating_add(2 * m.frame);
+        let ch = (client.1.min(progwin::MAX_SIDE) as i32).saturating_add(2 * m.frame + m.title);
+        let (w, h) = geom::fit_size(&m, cw, ch, false);
+        let (x, y, next) = geom::cascade(&m, self.cascade, w, h);
+        self.cascade = next;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.windows.push(Window {
+            id,
+            slot,
+            task,
+            title: String::from(title),
+            place: Placement::Normal,
+            minimised: false,
+            desktop: self.current,
+            normal: geom::clamp_move(&m, Rect::new(x, y, w, h)),
+            cells: false,
+            cursor: None,
+            program: Some(serial),
+            fixed,
+        });
         self.mru.insert(0, id);
         self.focus(Some(id));
         id
@@ -531,7 +580,10 @@ impl Desk {
         let Some(at) = self.index(id) else { return };
         self.damage_window(at);
         let w = self.windows.remove(at);
-        self.grids.retain(|g| g.0 != w.slot);
+        // (a program's window shares the slot with its task's screen window, whose size stays)
+        if w.cells {
+            self.grids.retain(|g| g.0 != w.slot);
+        }
         self.mru.retain(|&m| m != id);
         self.hidden_by_show_desktop.retain(|&m| m != id);
         if self.focused == Some(id) {
@@ -588,9 +640,13 @@ impl Desk {
         }
     }
 
-    /// Changes where a window is (maximised, snapped, normal ...).
+    /// Changes where a window is (maximised, snapped, normal ...). A window of fixed size stays
+    /// normal.
     pub fn set_place(&mut self, id: u32, place: Placement) {
         let Some(at) = self.index(id) else { return };
+        if self.windows[at].fixed && place != Placement::Normal {
+            return;
+        }
         self.damage_window(at);
         self.windows[at].place = place;
         self.damage_window(at);
@@ -623,9 +679,12 @@ impl Desk {
         self.set_normal(id, r);
     }
 
-    /// Gives a normal window a new rectangle (moving or resizing it).
+    /// Gives a normal window a new rectangle (moving or resizing it; a window of fixed size only
+    /// moves).
     pub fn set_normal(&mut self, id: u32, r: Rect) {
         let Some(at) = self.index(id) else { return };
+        let old = self.windows[at].normal;
+        let r = if self.windows[at].fixed { Rect::new(r.x, r.y, old.w, old.h) } else { r };
         if self.windows[at].normal == r && self.windows[at].place == Placement::Normal {
             return;
         }
@@ -774,13 +833,15 @@ impl Desk {
         }
     }
 
-    /// The topmost visible window at (`x`, `y`) and what is there.
+    /// The topmost visible window at (`x`, `y`) and what is there (the edges of a window of
+    /// fixed size are only its border).
     pub fn hit(&self, x: i32, y: i32) -> Option<(u32, Part)> {
-        self.windows
-            .iter()
-            .rev()
-            .filter(|w| self.shown(w))
-            .find_map(|w| geom::hit_frame(&self.m, &w.frame(&self.m), x, y).map(|part| (w.id, part)))
+        self.windows.iter().rev().filter(|w| self.shown(w)).find_map(|w| {
+            geom::hit_frame(&self.m, &w.frame(&self.m), x, y).map(|part| match part {
+                Part::Edge(_) if w.fixed => (w.id, Part::Border),
+                part => (w.id, part),
+            })
+        })
     }
 
     /// A new screen size or scale: windows keep their place in u (and text windows their grid),

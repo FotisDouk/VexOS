@@ -5,7 +5,7 @@ A program asks the system for something with the instruction  int 0x80 :
   rax   the call number (below)
   rdi   1st argument      rsi   2nd argument
   rdx   3rd argument      r10   4th argument
-  r8    5th argument      r9    6th argument (no call uses these yet)
+  r8    5th argument      r9    6th argument (gfx_text uses both)
   int 0x80
   rax   the result; -1 (0xffffffffffffffff) means it failed
 Every register except rax keeps its value, and so do the flags. Calls run
@@ -136,6 +136,105 @@ address and a length.
        int 0x80
        movzx ecx, ax           ; columns
        shr eax, 16             ; rows
+
+WINDOWS, DRAWING AND 3D (calls 0x20-0x46)
+=========================================
+
+On the windowed desktop (desktop.txt) a program can open ONE window of its
+own, draw pixels in it and get the mouse and keys as events. Start the
+program from a terminal window, the Run box or a job: it keeps printing
+to its terminal, and its window is a normal window (move, resize,
+minimise, Task View, Alt+Tab). Outside the windowed desktop every call
+below returns -1, so a program can say "needs the desktop" and quit.
+Samples with comments: /programs/window.asm, draw.asm and spin3d.asm.
+
+Handles: a window's handle is always 1. Every call but win_open and the
+sin/cos calls takes it in rdi and returns -1 if the window is not open.
+Packed values (little-endian, rdi.. as in the table at the top):
+  xy     x | y << 16                 (signed 16 bits each)
+  size   width | height << 16        (1 to 4096 each)
+  rect   x | y << 16 | w << 32 | h << 48 (0 means the whole picture;
+         rectangles are cut to the picture, never refused)
+Colours are 0x00RRGGBB. Pointers lie below 4 GiB, buffers are at most 16
+MiB. Every failure returns -1 and draws nothing: a wrong handle, a wrong
+pointer, a size of 0 or over 4096, too many vertices, no memory.
+
+Window calls
+ 0x20 win_open(title, length, size, flags)   -> 1
+      Opens the window. flags bit 0 = the user may resize it (else its
+      size is fixed: it only moves, and cannot be maximised or snapped).
+      Fails with -1 outside the windowed desktop, with a window already
+      open, with no memory, or when the desktop holds 64 windows.
+ 0x21 win_close(handle)                      -> 0
+      A window also closes when the program ends.
+ 0x22 win_title(handle, text, length)        -> 0     (at most 4096 bytes)
+ 0x23 win_info(handle) -> width | height << 16 | flags << 32
+      The client's size now. Flags: 1 the window has the keyboard, 2 it
+      is minimised, 4 it is on the desktop being shown, 8 the back buffer
+      is not the client's size (after a resize: call win_buffer).
+ 0x24 win_event(handle, record, timeout)     -> event type, 0 = none
+      Writes the next event as a 16-byte record. timeout in ms: 0 only
+      looks, -1 waits for ever. Ctrl-C or a close request while waiting
+      ends the program. After the desktop ends under a background job's
+      window the program gets event 10 once; later calls return -1.
+ 0x25 win_present(handle, rect)              -> 0
+      Shows the part of the back buffer in the rectangle (all with 0).
+      Nothing you draw is visible before it: no flicker.
+ 0x26 win_buffer(handle)                     -> address
+      The back buffer, in the client's size (made again if the window
+      was resized, black), as width*height 0x00RRGGBB pixels, rows
+      width*4 bytes apart. It stays where it is until the next
+      win_buffer call that finds the window resized.
+
+The event record (16 bytes): +0 type (byte), +1 button, +2 buttons held,
++4 x (16 bits), +6 y (client pixels, may be negative while a button is
+held outside), +8 a 32-bit value, +12 the uptime in ms.
+  1 key       the value is read_key's code (call 2). The desktop's own
+              keys never arrive (call 2, "On the windowed desktop").
+  2 move      the pointer moved
+  3 press     button 1 left, 2 right, 4 middle (+1); +2 holds all held
+  4 release   as 3
+  5 wheel     the value is the steps, negative away from you (a signed
+              32-bit number)
+  6 resize    the value is the new client size, width | height << 16
+  7 focus in, 8 focus out
+  9 close     the close button or Alt+Q: end the program soon. One that
+              ignores it for 2 seconds is stopped, as Ctrl-C does.
+ 10 gone      the desktop ended while a background job's window was open
+
+Drawing (all into the back buffer; clipped to it)
+ 0x30 gfx_clear(handle, colour)
+ 0x31 gfx_pixel(handle, xy, colour)
+ 0x32 gfx_rect(handle, rect, colour)          filled
+ 0x33 gfx_line(handle, xy0, xy1, colour)      r10 is the colour
+ 0x34 gfx_text(handle, xy, text, length, colours, scale)
+      The system 8x16 font, scale 1 to 8 (r9), at most 4096 bytes (r10 is
+      the length). r8 = foreground | background << 32; a background
+      with the top byte 0xFF (0xFF000000) leaves the picture as it is.
+ 0x35 gfx_blit(handle, source, pitch, rect)
+      Copies w x h pixels (the rectangle's size) from your memory, rows
+      <pitch> pixels apart, to the rectangle's corner. Aligned to 4.
+
+3D (numbers are signed 16.16 fixed point: 0x10000 is 1.0; an angle is a
+fraction of a turn, 0x10000 = 360 degrees; no floating point needed)
+ 0x40 g3d_clear_depth(handle)       call it each frame after gfx_clear
+ 0x41 g3d_camera(handle, record)    9 numbers: position xyz, target xyz,
+                                    field of view, near, far
+ 0x42 g3d_light(handle, record)     5 numbers: direction toward the
+                                    light xyz, ambient, diffuse (1.0 full)
+ 0x43 g3d_mesh(handle, record)      -> triangles drawn
+      The record is 64 bytes: +0 vertices address (8), +8 vertex count
+      (4), +12 flags (4): bit 0 smooth, 1 wireframe, 2 no culling, 3 the
+      vertices carry normals; +16 indices address (8; 0 = the vertices
+      in order), +24 index count (4), +32 rotation x y z, +44 scale,
+      +48 position x y z (all 4 bytes), the rest 0. A vertex is x, y, z
+      and a colour: 16 bytes, or 28 with a normal x y z. Triangles are
+      indices three at a time, counter-clockwise seen from outside.
+      At most 65535 vertices and 300000 indices.
+ 0x44 g3d_triangle(handle, vertices, flags) -> 1 drawn, 0 not
+      Three vertices of 16 bytes, no model transform.
+ 0x45 sin(angle)   0x46 cos(angle)   -> 16.16, no window needed
+Example: /programs/spin3d.asm.
 
 Example: print a message
     mov eax, 1              ; call 1 = print

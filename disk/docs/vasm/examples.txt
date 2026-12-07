@@ -322,3 +322,44 @@ Tips
 * Put data after the last 'ret' (or 'jmp'), so it is never executed.
 * 'asm -l' shows the address of every line: compare it with RIP in a
   crash dump to find the crashing instruction.
+
+A window
+--------
+Needs the windowed desktop. The whole program is /programs/window.asm; this
+is its core. Handle 1 is always the program's own window.
+_start:
+    mov eax, 0x20               ; win_open(title, length, size, flags)
+    lea rdi, [title]
+    mov esi, title_len
+    mov edx, 0x00C80140         ; size: 320 | 200 << 16
+    mov r10d, 1                 ; 1 = the user may resize it
+    int 0x80
+    cmp rax, -1
+    je .done                    ; no desktop: -1
+.frame:
+    mov eax, 0x24               ; win_event(1, record, 0): poll
+    mov edi, 1
+    lea rsi, [event]
+    xor edx, edx
+    int 0x80
+    cmp eax, 9                  ; 9 = close request
+    je .done
+    mov eax, 0x30               ; gfx_clear(1, colour)
+    mov edi, 1
+    mov esi, 0x00203040
+    int 0x80
+    mov eax, 0x25               ; win_present(1, 0 = all)
+    mov edi, 1
+    xor esi, esi
+    int 0x80
+    mov eax, 5                  ; sleep 16 ms
+    mov edi, 16
+    int 0x80
+    jmp .frame
+.done:
+    xor eax, eax
+    ret
+title: db "Window"
+title_len equ $ - title
+event: resb 16
+

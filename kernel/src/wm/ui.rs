@@ -2064,6 +2064,9 @@ impl Ui {
         if self.toasts.len() != count {
             desk.damage(before);
         }
+        for (title, text) in super::progwin::take_toasts() {
+            self.add_toast(desk, ToastItem { title, text, error: true, until: now + TOAST_TICKS });
+        }
         for f in crate::task::take_job_toasts() {
             self.add_toast(
                 desk,

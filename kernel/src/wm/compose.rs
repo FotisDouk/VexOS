@@ -40,6 +40,12 @@ pub trait Cells {
     fn pixels(&mut self, _slot: usize, _x: usize, _y: usize, _out: &mut [u32]) -> usize {
         0
     }
+
+    /// Copies pixels of row `y` of what the program in task `slot` last presented in its window
+    /// `serial`, from column `x`, into `out`; returns how many there were.
+    fn program(&mut self, _slot: usize, _serial: u32, _x: usize, _y: usize, _out: &mut [u32]) -> usize {
+        0
+    }
 }
 
 /// The tasks' screens (`console::copy_cells`).
@@ -56,6 +62,10 @@ impl Cells for ConsoleCells {
 
     fn pixels(&mut self, slot: usize, x: usize, y: usize, out: &mut [u32]) -> usize {
         crate::console::copy_pixels(slot, x, y, out)
+    }
+
+    fn program(&mut self, slot: usize, serial: u32, x: usize, y: usize, out: &mut [u32]) -> usize {
+        super::progwin::copy_row(slot, serial, x, y, out)
     }
 }
 
@@ -454,6 +464,18 @@ fn draw_client(t: &mut Target, win: &Window, f: &Frame, focused: bool, cells: &m
     t.fill(Rect::new(room.x, c.y + c.h, c.x + c.w - room.x, room.y + room.h - (c.y + c.h)), bg);
     let vis = c.intersect(&t.clip);
     if vis.is_empty() {
+        return;
+    }
+    // A program's window: what it presented, at the client's top left, black where it does not
+    // reach (after a resize, until the program presents at the new size).
+    if let Some(serial) = win.program {
+        let n = (vis.w as usize).min(prow.len());
+        let x0 = (vis.x - c.x) as usize;
+        for y in (vis.y - c.y)..(vis.y + vis.h - c.y) {
+            let got = cells.program(win.slot, serial, x0, y as usize, &mut prow[..n]);
+            prow[got..n].fill(0);
+            t.put_row(vis.x, c.y + y, &prow[..n]);
+        }
         return;
     }
     // A pixel window: the layer holds the cells and the pixels, in the order they were drawn.

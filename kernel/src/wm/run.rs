@@ -4,12 +4,14 @@
 //! The manager is the task that ran `desktop`. Each step it handles requests from other tasks
 //! (`super::request`), pumps input (keys for a window go straight to its task; the desktop's
 //! keys and every mouse event come here), notices display and theme changes, opens and removes
-//! windows as tasks start and end, collects the cells that changed on the windows' screens, and
-//! composes a frame if anything changed. Then it sleeps until the next tick or input.
+//! windows as tasks start and end (and as `.vex` programs open and close theirs, `progwin`),
+//! collects the cells that changed on the windows' screens, and composes a frame if anything
+//! changed. Then it sleeps until the next tick or input.
 
 use super::compose::{Compositor, ConsoleCells, Painter};
 use super::geom::{self, Metrics, Part, Placement};
 use super::pointer::{self, Shape};
+use super::progwin;
 use super::taskview::Thumb;
 use super::ui::{Action, Held, Hit, Ui};
 use super::{command, Command, Desk, Input, Request, DEFAULT_GRID};
@@ -158,6 +160,8 @@ pub struct Manager {
     asking: Option<Asking>,
     double: mouse::DoubleClick,
     titles_due: u64,
+    /// The task whose program window has the keyboard (`progwin::set_keys`).
+    keys_to: Option<usize>,
     pub quit: bool,
 }
 
@@ -239,6 +243,7 @@ impl Manager {
             asking: None,
             double: mouse::DoubleClick::new(),
             titles_due: 0,
+            keys_to: None,
             quit: false,
         })
     }
@@ -269,6 +274,7 @@ impl Manager {
         self.desk.publish();
         self.apply_grids();
         self.follow_focus();
+        self.tell_programs();
         // Free ended tasks only now, after their windows went.
         task::reap();
         self.compose();
@@ -371,10 +377,15 @@ impl Manager {
         }
     }
 
-    /// Closes a window the way its app quits (see `super::close_task`).
+    /// Closes a window the way its app quits (see `super::close_task`); a program's own window
+    /// asks the program (`progwin::request_close`), which is stopped if it does not act on it.
     fn close(&mut self, id: u32) {
-        if let Some(w) = self.desk.get(id) {
-            super::close_task(w.slot);
+        match self.desk.get(id) {
+            Some(w) => match w.program {
+                Some(serial) => progwin::request_close(w.slot, serial),
+                None => super::close_task(w.slot),
+            },
+            None => {}
         }
     }
 
@@ -459,6 +470,8 @@ impl Manager {
     pub fn leave(mut self) {
         self.close_all();
         super::RUNNING.store(false, Ordering::Release);
+        // a background job's program window is gone (its program is told), the job runs on
+        progwin::desktop_ended();
         super::forget_desktops();
         super::wallpaper::forget();
         super::set_modal(false);
@@ -659,15 +672,19 @@ impl Manager {
     }
 
     /// Hands a mouse event to a window's task, relative to its client area, if it holds a
-    /// `mouse::grab`.
+    /// `mouse::grab`; a program's window always gets it, as an event.
     fn to_client(&self, id: u32, event: mouse::Event) {
         let Some(w) = self.desk.get(id) else { return };
-        if !mouse::wants_events(w.slot) {
+        if w.program.is_none() && !mouse::wants_events(w.slot) {
             return;
         }
         let c = w.frame(&self.desk.m).client;
         let x = (event.x as i32 - c.x).clamp(0, (c.w - 1).max(0));
         let y = (event.y as i32 - c.y).clamp(0, (c.h - 1).max(0));
+        if let Some(serial) = w.program {
+            progwin::push(w.slot, serial, program_event(event, x, y));
+            return;
+        }
         input::push(w.slot, Key::Mouse(mouse::Event { x: x as u16, y: y as u16, ..event }));
     }
 
@@ -724,8 +741,13 @@ impl Manager {
         let keep = |slot: usize, id: u32| {
             tasks.iter().any(|t| t.slot == slot && t.id == id && t.state != task::State::Dead && t.wants_window())
         };
-        let gone: Vec<(u32, usize)> =
-            self.desk.windows.iter().filter(|w| !keep(w.slot, w.task)).map(|w| (w.id, w.slot)).collect();
+        let gone: Vec<(u32, usize)> = self
+            .desk
+            .windows
+            .iter()
+            .filter(|w| w.program.is_none() && !keep(w.slot, w.task))
+            .map(|w| (w.id, w.slot))
+            .collect();
         for (id, slot) in gone {
             // The flag belongs to the slot: a new task there must not inherit it.
             if !tasks.iter().any(|t| t.slot == slot && t.state != task::State::Dead) {
@@ -739,6 +761,7 @@ impl Manager {
                 self.open(t.slot, t.id, DEFAULT_GRID);
             }
         }
+        self.follow_programs(&tasks);
         if pit::ticks() >= self.titles_due {
             self.titles_due = pit::ticks() + TITLE_TICKS;
             for t in &tasks {
@@ -748,6 +771,77 @@ impl Manager {
                     }
                 }
             }
+            let programs: Vec<(u32, usize, u32)> =
+                self.desk.windows.iter().filter_map(|w| Some((w.id, w.slot, w.program?))).collect();
+            for (id, slot, serial) in programs {
+                if let Some(title) = progwin::title(slot, serial) {
+                    self.desk.set_title(id, &title);
+                }
+            }
+        }
+        progwin::set_window_count(self.desk.windows.len());
+    }
+
+    /// Programs' own windows: removes those the program closed (or whose task ended) and opens
+    /// those it opened. The table holds `MAX_WINDOWS`: a window beyond it is refused, and the
+    /// program is told it is gone.
+    fn follow_programs(&mut self, tasks: &[task::Info]) {
+        let alive = |slot: usize, id: u32| tasks.iter().any(|t| t.slot == slot && t.id == id && t.state != task::State::Dead);
+        let gone: Vec<(u32, usize, u32)> = self
+            .desk
+            .windows
+            .iter()
+            .filter_map(|w| {
+                let serial = w.program?;
+                (!alive(w.slot, w.task) || !progwin::is_open(w.slot, serial)).then_some((w.id, w.slot, serial))
+            })
+            .collect();
+        for (id, slot, serial) in gone {
+            self.desk.remove(id);
+            progwin::removed(slot, serial);
+        }
+        for slot in 0..task::MAX_TASKS {
+            let Some(s) = progwin::snap(slot) else { continue };
+            let shown = self.desk.by_program(slot, s.serial).is_some();
+            match s.state {
+                progwin::State::Open if !shown && alive(slot, s.task) => {
+                    if self.desk.windows.len() >= super::MAX_WINDOWS {
+                        progwin::refuse(slot, s.serial);
+                        continue;
+                    }
+                    let title = progwin::title(slot, s.serial).unwrap_or_default();
+                    self.desk.open_program(slot, s.task, s.serial, &title, s.want, s.fixed);
+                }
+                // closed before it was ever shown
+                progwin::State::Closing if !shown => progwin::removed(slot, s.serial),
+                _ => {}
+            }
+        }
+    }
+
+    /// Tells every program window its client size and state (a change is an event), gives the
+    /// keyboard to a focused one, and stops a program that ignored a close request for 2 s, as
+    /// Ctrl-C would.
+    fn tell_programs(&mut self) {
+        let m = self.desk.m;
+        let now = pit::ticks();
+        let mut keys = None;
+        for w in &self.desk.windows {
+            let Some(serial) = w.program else { continue };
+            let c = w.frame(&m).client;
+            let focused = self.desk.focused == Some(w.id);
+            if focused {
+                keys = Some(w.slot);
+            }
+            let here = w.desktop == self.desk.current;
+            progwin::follow(w.slot, serial, (c.w.max(0) as usize, c.h.max(0) as usize), focused, w.minimised, here);
+            if progwin::overdue(w.slot, serial, now) && crate::program::is_running_in(w.slot) {
+                task::request_break(w.slot);
+            }
+        }
+        if keys != self.keys_to {
+            self.keys_to = keys;
+            progwin::set_keys(keys);
         }
     }
 
@@ -766,6 +860,15 @@ impl Manager {
         let (cw, ch) = m.cell;
         for at in 0..self.desk.windows.len() {
             let w = &self.desk.windows[at];
+            if let Some(serial) = w.program.filter(|_| self.desk.shown(w)) {
+                // a program's window: what it presented since
+                let c = w.frame(&m).client;
+                let r = progwin::take_dirty(w.slot, serial);
+                if !r.is_empty() {
+                    self.desk.damage(r.translate(c.x, c.y).intersect(&c));
+                }
+                continue;
+            }
             if !self.desk.shown(w) || !w.cells {
                 continue;
             }
@@ -800,15 +903,17 @@ impl Manager {
     fn make_thumb(&mut self, id: u32, pw: usize, ph: usize) -> Option<Thumb> {
         let at = self.desk.windows.iter().position(|w| w.id == id)?;
         let m = self.desk.m;
-        let (slot, client, shown) = {
+        let (slot, client, shown, program) = {
             let w = &self.desk.windows[at];
-            (w.slot, w.frame(&m).client, self.desk.shown(w))
+            (w.slot, w.frame(&m).client, self.desk.shown(w), w.program.is_some())
         };
         let (cw, ch) = (client.w.max(0) as usize, client.h.max(0) as usize);
         if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
             return None;
         }
-        if console::has_surface(slot) {
+        // (a program's window is its front buffer, always current; the slot's layer is its
+        // terminal's)
+        if !program && console::has_surface(slot) {
             if shown {
                 // what the layer says changed is on the screen: it is drawn again
                 let desk = &mut self.desk;
@@ -921,4 +1026,22 @@ impl Manager {
     pub fn back_pixel(&self, x: usize, y: usize) -> Option<u32> {
         self.comp.pixel(x, y)
     }
+}
+
+/// A mouse event for a program's window, as the event record: the pointer in client pixels.
+fn program_event(event: mouse::Event, x: i32, y: i32) -> progwin::Event {
+    use mouse::Action;
+    let (kind, button, data) = match event.action {
+        Action::Move => (progwin::MOVE, 0, 0),
+        Action::Down(b) => (progwin::PRESS, b.bit(), 0),
+        Action::Up(b) => (progwin::RELEASE, b.bit(), 0),
+        Action::Wheel(n) => (progwin::WHEEL, 0, n as i32 as u32),
+    };
+    let mut e = progwin::Event::new(kind);
+    e.button = button;
+    e.held = event.buttons;
+    e.x = x.clamp(0, i16::MAX as i32) as i16;
+    e.y = y.clamp(0, i16::MAX as i32) as i16;
+    e.data = data;
+    e
 }

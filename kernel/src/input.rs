@@ -193,6 +193,10 @@ fn route(key: Key, from_keyboard: bool) {
         task::request_break(foreground);
         return;
     }
+    // a focused program window takes the key as an event
+    if crate::wm::progwin::take_key(foreground, key) {
+        return;
+    }
     push(foreground, key);
 }
 

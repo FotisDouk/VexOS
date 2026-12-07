@@ -117,4 +117,15 @@ System call 1 prints text; bytes other than LF (10) and 32-126 print as
 '?'. Output goes where the command's output goes: normally the screen
 of the program's task, and COM1 while that screen is shown.
 
+A window of its own
+-------------------
+On the windowed desktop a program can open one window, draw pixels and 3D
+in it and read the mouse and keys as events (syscalls.txt, calls 0x20 and
+up). A program that does so ends when you close the window (it is asked
+first, and stopped after 2 seconds if it does not act), and a program
+that ends with an error shows a toast ("name exited with code 3"). The
+window is a normal window: the program keeps running while it is
+minimised or on another desktop. Samples: window, draw and spin3d in
+/programs. Outside the windowed desktop the calls return -1.
+
 Next: syscalls.txt lists every system call.

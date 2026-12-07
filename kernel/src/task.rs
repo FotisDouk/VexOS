@@ -436,6 +436,8 @@ pub fn reap() {
         crate::paging::release_task(slot);
         crate::input::clear_queue(slot);
         crate::program::forget(slot);
+        crate::vexwin::forget(slot);
+        crate::wm::progwin::forget(slot);
         TASKS.lock().slots[slot].state = State::Free;
     }
 }

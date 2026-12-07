@@ -65,6 +65,7 @@ pub fn run() {
     test_only("picture viewers", viewers);
     test_only("3D renderer matches the host", renderer_golden);
     test_only("the 3D Demo", demo3d::run);
+    test_only("windows of programs", program_windows);
     test_only("shell tokenizer", shell_tokenizer);
     test_only("shell commands", shell_commands);
     test_only("shell options", shell_options);
@@ -2785,4 +2786,37 @@ fn switcher_list() {
         let (first, shown) = switcher_window(62, at, 20);
         assert!(first <= at && at < first + shown && first + shown <= 62);
     }
+}
+
+/// The window, drawing and 3D calls of `.vex` programs outside the windowed desktop (and with a
+/// bad handle, size or pointer) fail with -1 and change nothing; the fixed-point sine and cosine
+/// agree with the table; the event queue and the argument packing (pure).
+fn program_windows() {
+    use crate::vexwin::{self, call};
+    const ERR: u64 = u64::MAX;
+    crate::wm::progwin::check_queue();
+    vexwin::check_args();
+    let title = *b"test";
+    let t = title.as_ptr() as u64;
+    // no desktop: nothing opens, whatever the arguments
+    assert_eq!(call(vexwin::WIN_OPEN, [t, 4, 0x0064_0064, 1, 0, 0]), Some(ERR), "win_open outside the desktop");
+    for n in (0x20..=0x26u64).chain(0x30..=0x35).chain(0x40..=0x44) {
+        for handle in [0u64, 1, 2, ERR] {
+            assert_eq!(call(n, [handle, t, 4, 4, 1, 1]), Some(ERR), "call {n:#x} with no window");
+        }
+    }
+    // bad arguments to win_open are refused before anything else
+    assert_eq!(call(vexwin::WIN_OPEN, [t, 4, 0, 0, 0, 0]), Some(ERR), "size 0");
+    assert_eq!(call(vexwin::WIN_OPEN, [t, 4, 5000 | 100 << 16, 0, 0, 0]), Some(ERR), "too wide");
+    assert_eq!(call(vexwin::WIN_OPEN, [1 << 40, 4, 100 | 100 << 16, 0, 0, 0]), Some(ERR), "pointer above 4 GiB");
+    // the maths needs no window: sine and cosine of the quarter turns
+    let sc = |n: u64, a: i32| call(n, [a as i64 as u64, 0, 0, 0, 0, 0]).map(|v| v as i64);
+    assert_eq!(sc(vexwin::SIN, 0), Some(0));
+    assert_eq!(sc(vexwin::SIN, 0x4000), Some(0x10000));
+    assert_eq!(sc(vexwin::COS, 0), Some(0x10000));
+    assert_eq!(sc(vexwin::COS, 0x8000), Some(-0x10000));
+    assert_eq!(sc(vexwin::SIN, 0xC000), Some(-0x10000));
+    assert_eq!(sc(vexwin::SIN, 0x2000), Some(gfx::fixed::sin(0x2000) as i64));
+    // an unknown call number is none of this module's
+    assert!(!vexwin::is_call(0x2F) && !vexwin::is_call(0x47));
 }

@@ -42,6 +42,7 @@ mod sync;
 mod task;
 mod theme;
 mod vbe;
+mod vexwin;
 mod viewer;
 mod vga;
 mod wm;

@@ -161,11 +161,11 @@ fn buffer(ptr: u64, len: u64) -> Option<(*mut u8, usize)> {
     (end <= MAPPED_LIMIT && len <= PROGRAM_SIZE).then_some((ptr as *mut u8, len as usize))
 }
 
-fn bytes<'a>(ptr: u64, len: u64) -> Option<&'a [u8]> {
+pub(crate) fn bytes<'a>(ptr: u64, len: u64) -> Option<&'a [u8]> {
     buffer(ptr, len).map(|(p, l)| unsafe { core::slice::from_raw_parts(p, l) })
 }
 
-fn bytes_mut<'a>(ptr: u64, len: u64) -> Option<&'a mut [u8]> {
+pub(crate) fn bytes_mut<'a>(ptr: u64, len: u64) -> Option<&'a mut [u8]> {
     buffer(ptr, len).map(|(p, l)| unsafe { core::slice::from_raw_parts_mut(p, l) })
 }
 
@@ -237,7 +237,8 @@ pub fn syscall(frame: &mut InterruptFrame) {
         return;
     }
     let out = unsafe { &mut *ctx.out };
-    let [a, b, c, d, _, _] = syscall_args(frame);
+    let all = syscall_args(frame);
+    let [a, b, c, d, _, _] = all;
     let path = |ptr: u64, len: u64| -> Option<String> {
         let raw = bytes(ptr, len)?;
         Some(kfs::resolve(&ctx.cwd, core::str::from_utf8(raw).ok()?))
@@ -329,6 +330,11 @@ pub fn syscall(frame: &mut InterruptFrame) {
         13 => crate::clock::unix_now() as u64,
         // screen_size() -> columns | rows << 16, of the program's screen
         14 => (console::cols() as u64 & 0xFFFF) | (console::rows() as u64 & 0xFFFF) << 16,
+        // windows, drawing and 3D (`vexwin.rs`)
+        n if crate::vexwin::is_call(n) => match crate::vexwin::call(n, all) {
+            Some(v) => v,
+            None => return end_program(frame, Ending::Stopped, ERR),
+        },
         _ => ERR,
     };
 }
@@ -414,6 +420,22 @@ pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str
     crate::cpu::sti();
     task::set_cr3(paging::kernel_cr3());
     paging::free(slot);
+    // A window of the program goes with it, and an error ending says so in a toast.
+    crate::vexwin::forget(me);
+    if crate::wm::progwin::program_ended(me) {
+        let toast = match ENDING[me].load(Ordering::Relaxed) {
+            x if x == Ending::Crashed as u8 => {
+                Some(alloc::format!("crashed: {}", interrupts::exception_name(CRASH_VECTOR[me].load(Ordering::Relaxed))))
+            }
+            x if x == Ending::Returned as u8 || x == Ending::Exited as u8 => {
+                (rax as i64 != 0).then(|| alloc::format!("exited with code {}", rax as i64))
+            }
+            _ => None,
+        };
+        if let Some(text) = toast {
+            crate::wm::progwin::push_toast(crate::wm::progwin::last_title(me), text);
+        }
+    }
 
     match ENDING[me].load(Ordering::Relaxed) {
         x if x == Ending::Crashed as u8 => {
