@@ -40,8 +40,8 @@ pub struct Cell {
 
 /// The characters from empty to full.
 const RAMP: &[u8; 16] = b" .'`,:;-~+=*?%#@";
-/// Milliseconds between two pictures (30 a second).
-pub const FRAME_MS: u64 = 33;
+/// Milliseconds between two pictures (60 a second).
+pub const FRAME_MS: u64 = 16;
 /// Left alone this long (no pointer movement, no click) it falls asleep.
 pub const SLEEP_AFTER_MS: u64 = 60_000;
 /// How many ways a click can go.
@@ -254,7 +254,7 @@ impl Eye {
             gaze_x: Spring::default(),
             gaze_y: Spring::default(),
             lid: Spring::at(1000),
-            pupil: Spring::at(480),
+            pupil: Spring::at(360),
             flare: Spring::default(),
             squint: Spring::default(),
             flinch: 0,
@@ -456,8 +456,8 @@ impl Eye {
         // the pupil breathes a little and answers what it was told
         let breath = tri(t, 3600) - 500;
         let looking_far = self.gaze_x.x.abs().max(self.gaze_y.x.abs()) / 20;
-        let p_target = 470 + breath * 50 / 500 - looking_far + 190 * smooth(self.dilate) / 1000 - 330 * smooth(self.flinch) / 1000;
-        self.pupil.step(p_target.clamp(140, 760), 11, 800, dt);
+        let p_target = 360 + breath * 50 / 500 - looking_far + 190 * smooth(self.dilate) / 1000 - 330 * smooth(self.flinch) / 1000;
+        self.pupil.step(p_target.clamp(110, 620), 11, 800, dt);
         self.flare.step(smooth(self.glare.max(self.bloom / 2)), 7, 600, dt);
         self.squint.step(smooth(self.glare), 8, 900, dt);
 
@@ -658,9 +658,9 @@ impl Eye {
     fn geometry(&self) -> Geometry {
         let (cols, rows) = (self.cols as i64, self.rows as i64);
         // a cell is 1000 wide and 2000 tall, so the half height is rows * 1000
-        let rb = (cols * 250).min(rows * 540).max(1000);
+        let rb = (cols * 200).min(rows * 540).max(1000);
         let ha = rb * 80 / 100;
-        let wa = rb * 120 / 100;
+        let wa = rb * 165 / 100;
         let (gx, gy) = (self.gaze_x.x.clamp(-1000, 1000), self.gaze_y.x.clamp(-1000, 1000));
         let reach = gx.abs().max(gy.abs());
         let ri = (rb * 62 / 100 * (1000 - 220 * reach / 1000) / 1000).max(1);
@@ -762,7 +762,7 @@ impl Eye {
         // the V: two arms that meet below, tapering; the glow runs along its rim
         let ps = g.pupil;
         let along = ((ps - q).clamp(-2 * ps, 2 * ps)) / 2;
-        let taper = 150 + (ps - q).clamp(0, 2 * ps) * 120 / (2 * ps).max(1);
+        let taper = 100 + (ps - q).clamp(0, 2 * ps) * 85 / (2 * ps).max(1);
         let dist = (p.abs() - along).abs();
         let in_band = q >= -ps - 40 && q <= ps + 80;
         if in_band && dist <= taper {
@@ -787,7 +787,9 @@ impl Eye {
         // a bright collar round the pupil and a ring a third of the way out
         let hot = (1000 - s * 2).max(0);
         let collar = (1000 - (s - 360).abs() * 9).max(0) * 160 / 1000;
-        let mut b = fibre * (1000 - s * 430 / 1000) / 1000 + hot * 280 / 1000 + collar + g.flare * 280 / 1000;
+        let growth = (tri(s * 7, 1000) - 500) * 90 / 500;
+        let halo = if s < 90 { (90 - s) * 3 } else { 0 };
+        let mut b = fibre * (1000 - s * 430 / 1000) / 1000 + hot * 280 / 1000 + collar + g.flare * 280 / 1000 + growth - halo;
         // the rim of the V glows
         let glow = if rim <= 330 && rim > 0 { (1000 - rim * 3) * 7 / 10 } else { 0 };
         let mut colour = base;
@@ -817,10 +819,17 @@ impl Eye {
         }
         // veins running in from the corners
         let along = (u2.abs() * 1000 / g.wa_r.max(1)).min(1000);
-        let vein = vnoise(13, (v2 * 1000 / 900) * 3 + u2.signum() * 999 + frame / 90) > 800 && along > 300;
+        let vein = vnoise(13, (v2 * 1000 / 900) * 3 + u2.signum() * 999 + frame / 90) > 760 && along > 250;
         if vein {
             colour = mix(c.vein, c.ring, 300);
             b = b.max(420 + along / 4);
+        }
+        // the ends of the eye are armoured with small scales
+        if along > 640 {
+            let k = (along - 640) * 1000 / 360;
+            let pat = ((col + (row & 1)) & 1) as i64;
+            b = b * (1000 - k * (350 - pat * 200) / 1000) / 1000;
+            colour = mix(colour, c.ring, k / 2);
         }
         (b, colour)
     }
