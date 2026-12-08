@@ -366,7 +366,10 @@ editor or paint with unsaved changes warns and stays
 open, and closing it again discards them.
 'gview' and 'paint' draw real pixels in their windows (images.txt): the
 picture, the canvas and paint's panel are exact, at any text size, and
-they are drawn again to fit when you resize or maximise the window. Another
+they are drawn again to fit when you resize or maximise the window. While
+you drag an edge or a corner such a window (and the 3D Demo's) keeps its
+old picture, cut or padded, and is drawn at the new size when you let go
+or hold the pointer still for half a second. Another
 window may overlap them, and moving it away shows them whole again. 'gview'
 opens in a window of 79x28 cells and 'paint' in one of 87x28 (the canvas
 and the panel), both resizable like any other. In paint the mouse and the

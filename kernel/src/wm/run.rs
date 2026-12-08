@@ -166,8 +166,15 @@ pub struct Manager {
     /// The effect playing (`effects.rs`), and how the desktop looked after the last step.
     fx: Option<Effect>,
     prev: Prev,
+    /// When the window being resized with the mouse last changed size.
+    resized_at: u64,
     pub quit: bool,
 }
+
+/// While a window with a pixel layer (paint, gview, the 3D demo) is resized with the mouse, it
+/// keeps its old picture (cut or padded) and gets its new size only when the pointer has
+/// rested this long, or the button is let go: drawing it at every size on the way is slow.
+const RESIZE_REST_MS: u64 = 500;
 
 /// How the desktop looked after the last step: what the effects compare with.
 #[derive(Default)]
@@ -265,6 +272,7 @@ impl Manager {
             keys_to: None,
             fx: None,
             prev: Prev::default(),
+            resized_at: 0,
             quit: false,
         })
     }
@@ -810,6 +818,7 @@ impl Manager {
                     let cells = self.desk.get(id).is_some_and(|w| w.cells);
                     let r = geom::resize(&self.desk.m, start, edges, x - x0, y - y0, cells);
                     self.desk.set_normal(id, r);
+                    self.resized_at = pit::uptime_ms();
                 }
             }
             Capture::Button(id, part) => {
@@ -1185,8 +1194,18 @@ impl Manager {
     }
 
     /// Gives the windows' screens their clients' sizes.
+    /// (A window with a pixel layer being resized with the mouse waits: `RESIZE_REST_MS`.)
     fn apply_grids(&mut self) {
+        let resting = pit::uptime_ms().saturating_sub(self.resized_at) >= RESIZE_REST_MS;
+        let held = match self.capture {
+            Some(Capture::Resize { id, .. }) if !resting => self.desk.get(id).map(|w| w.slot),
+            _ => None,
+        };
         for (slot, cols, rows) in core::mem::take(&mut self.desk.grids) {
+            if held == Some(slot) && console::has_surface(slot) {
+                self.desk.grids.push((slot, cols, rows));
+                continue;
+            }
             console::resize_screen(slot, cols.min(MAX_COLS), rows.min(MAX_ROWS));
         }
     }

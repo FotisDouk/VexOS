@@ -27,11 +27,12 @@ It opens 648x528 pixels at text size 100% (a client of 80x31 text cells)
 and is resizable like any window. The last text row is the status row; the
 rest is the viewport, where the scene is drawn at the viewport's own size,
 so at any window size or text size the picture fills it and is drawn again
-at once when the window is resized, maximised (Alt+X) or made full screen
-(Alt+F). The scene is lit by one light from the upper left, plus a little
-light everywhere. Its colours are the theme's accent and the 3D Demo icon
-colour (commands/screen.txt, accent and icon.3d); the background is the
-editors' background. 'theme' changes are drawn at once.
+when the window is resized, maximised (Alt+X) or made full screen (Alt+F);
+while an edge is dragged with the mouse, only once you let go or hold the
+pointer still for half a second. The scene is lit by one light from the
+upper left, plus a little light everywhere. Its colours are the theme's
+accent and the 3D Demo icon colour (commands/screen.txt, accent and
+icon.3d); the background is the editors' background. 'theme' changes are drawn at once.
   1  cube       6 faces in three colours; flat shading
   2  pyramid    4 sides and a base; flat
   3  torus      a ring of 600 triangles; smooth

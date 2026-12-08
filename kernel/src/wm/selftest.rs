@@ -1076,6 +1076,34 @@ mod live {
             // Where the title bar was is wallpaper now (no leftovers); the pointer is elsewhere.
             let (x, y) = ((f.title.x + 4) as usize, (f.title.y + 20) as usize);
             assert_eq!(wm.back_pixel(x, y), wallpaper_at(&wm, x, y));
+            // A picture window resized with the mouse keeps its size (and picture) until the
+            // pointer rests or the button is let go: then it gets the new one.
+            // (gview opens a window of its own.)
+            type_text("gview /pictures/colors.bmp
+");
+            let pic = |wm: &Manager| wm.desk.windows.iter().find(|w| console::has_surface(w.slot)).map(|w| (w.id, w.slot));
+            until(&mut wm, "gview's pixel layer", |wm| pic(wm).is_some());
+            let (gid, gslot) = pic(&wm).unwrap();
+            settle(&mut wm);
+            let o = wm.desk.get(gid).unwrap().frame(&wm.desk.m).outer;
+            let (cx, cy) = (o.x + o.w - 2, o.y + o.h - 2);
+            assert!(matches!(wm.desk.hit(cx, cy), Some((_, super::super::geom::Part::Edge(_)))), "the corner at {cx},{cy}");
+            let grid = console::screen_size(gslot);
+            mouse_to(cx, cy, 0);
+            settle(&mut wm);
+            mouse::inject([0x09, 0, 0, 0]);
+            wm.step();
+            for _ in 0..4 {
+                mouse_move(-24, -16, 1);
+                wm.step();
+            }
+            assert_eq!(console::screen_size(gslot), grid, "held while the pointer moves");
+            mouse::inject([0x08, 0, 0, 0]);
+            wm.step();
+            assert_ne!(console::screen_size(gslot), grid, "the new size once let go");
+            type_text("q");
+            until(&mut wm, "gview gone", |wm| wm.desk.get(gid).is_none());
+            settle(&mut wm);
             let close = wm.desk.get(id).unwrap().frame(&wm.desk.m).buttons(&wm.desk.m)[2];
             mouse_to(close.x + 10, close.y + 10, 0);
             mouse::inject([0x09, 0, 0, 0]);
