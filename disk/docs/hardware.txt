@@ -216,8 +216,8 @@ The system only uses the disk it booted from. Three ways to reach it:
               first 18 sectors read through it must match what the
               BIOS reads. The SATA ports that are not the boot disk
               are left as the BIOS had them.
-  BIOS        everything else: USB sticks, NVMe, ... The system switches the CPU back to real mode,
-              calls INT 13h, and switches back. While it does, the
+  BIOS        everything else: USB sticks, NVMe, ... The system
+              switches the CPU back to real mode, calls INT 13h, and switches back. While it does, the
               timer and keyboard go to the BIOS: keys typed during a
               disk access may be lost and the uptime clock loses time
               (the date and time do not: they come from the RTC). A
