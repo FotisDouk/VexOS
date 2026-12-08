@@ -176,10 +176,24 @@ pub fn grid(width: u32, height: u32, scale: u32) -> Result<(usize, usize), Strin
     Ok((cols, rows))
 }
 
+/// The most screen pages the windowed desktop flips between.
+const MAX_PAGES: usize = 3;
+
 /// A framebuffer and how text is laid out in it.
 pub struct Fb {
-    /// Address of the top left pixel of the mode.
+    /// Address of the top left pixel of the page drawn on.
     base: usize,
+    /// Page flipping (the windowed desktop on the Bochs display interface): where page 0
+    /// starts, the bytes of a page, how many pages there are (1: no flipping), the one shown,
+    /// the one a frame is going to (`drawing`), and what each page lacks compared with what
+    /// the screen shows now.
+    base0: usize,
+    page_bytes: usize,
+    pages: usize,
+    shown: usize,
+    target: usize,
+    drawing: bool,
+    pending: [gfx::Damage; MAX_PAGES],
     /// Bytes from one line of pixels to the next.
     pitch: usize,
     bytes_pp: usize,
@@ -228,6 +242,13 @@ impl Fb {
         let (cols, rows) = (area_w / cell_w, area_h / cell_h);
         let mut fb = Fb {
             base,
+            base0: base,
+            page_bytes: pitch * height as usize,
+            pages: 1,
+            shown: 0,
+            target: 0,
+            drawing: false,
+            pending: [gfx::Damage::new(); MAX_PAGES],
             pitch,
             bytes_pp: bpp.div_ceil(8) as usize,
             width,
@@ -356,9 +377,49 @@ impl Fb {
         }
     }
 
-    /// The pixel at `x`, `y` (32 bits per pixel only; for the self-tests).
+    /// The pixel at `x`, `y` of the page shown (32 bits per pixel only; for the self-tests).
     pub fn pixel(&self, x: usize, y: usize) -> u32 {
-        unsafe { read_volatile((self.base + y * self.pitch + x * self.bytes_pp) as *const u32) }
+        let base = self.base0 + self.shown * self.page_bytes;
+        unsafe { read_volatile((base + y * self.pitch + x * self.bytes_pp) as *const u32) }
+    }
+
+    /// Uses `pages` pages of the mode (at most `MAX_PAGES`; fewer than 2: no flipping), each
+    /// cleared. Page 0 stays shown.
+    fn set_pages(&mut self, pages: usize) {
+        self.pages = pages.clamp(1, MAX_PAGES);
+        if self.pages < 2 {
+            self.pages = 1;
+            return;
+        }
+        for page in 1..self.pages {
+            self.base = self.base0 + page * self.page_bytes;
+            self.fill(0);
+        }
+        self.base = self.base0;
+    }
+
+    /// Back to drawing on page 0 with page 0 shown (leaving the windowed desktop).
+    fn first_page(&mut self) {
+        if self.shown != 0 {
+            vbe::dispi_show_line(0);
+        }
+        self.shown = 0;
+        self.target = 0;
+        self.drawing = false;
+        self.base = self.base0;
+        for p in &mut self.pending {
+            p.clear();
+        }
+    }
+
+    /// Copies rows `rows` of the area rectangle `r` from the page shown to the page drawn on.
+    fn copy_from_shown(&self, r: gfx::Rect, rows: core::ops::Range<usize>) {
+        let from = self.base0 + self.shown * self.page_bytes;
+        let (x, bytes) = (self.area_x + r.x as usize, r.w as usize * self.bytes_pp);
+        for y in rows {
+            let off = (self.area_y + y) * self.pitch + x * self.bytes_pp;
+            unsafe { core::ptr::copy_nonoverlapping((from + off) as *const u8, (self.base + off) as *mut u8, bytes) };
+        }
     }
 
     /// Where the cell at `row`, `col` starts, in pixels.
@@ -910,10 +971,12 @@ impl Display {
                 }
             },
         };
-        crate::paging::set_write_combining(base as u64, pitch as u64 * hw_height as u64);
+        let pages = vbe::dispi_pages(hw_width, hw_height, bpp, pitch).min(MAX_PAGES);
+        crate::paging::set_write_combining(base as u64, pitch as u64 * hw_height as u64 * pages.max(1) as u64);
         self.fb_gen += 1;
-        let fb = Fb::new(base as usize, pitch as usize, bpp, hw_width, hw_height, format, (width, height), scale, &self.palette);
+        let mut fb = Fb::new(base as usize, pitch as usize, bpp, hw_width, hw_height, format, (width, height), scale, &self.palette);
         fb.fill(0);
+        fb.set_pages(pages);
         self.fb = Some(fb);
         self.drawn = vec![0; cols * rows];
         self.cursor = None;
@@ -1139,6 +1202,9 @@ pub fn set_windowed(on: bool) {
         d.windowed = true;
     } else {
         d.windowed = false;
+        if let Some(fb) = d.fb.as_mut() {
+            fb.first_page();
+        }
         d.invalidate();
     }
 }
@@ -1151,6 +1217,9 @@ pub fn set_windowed(on: bool) {
 pub fn blit(fb_gen: u64, src: &[u32], pitch: usize, (x, y, w, h): (usize, usize, usize, usize)) -> bool {
     if w == 0 || h == 0 {
         return true;
+    }
+    if !open_page(fb_gen) {
+        return false;
     }
     let mut row = 0;
     while row < h {
@@ -1170,7 +1239,71 @@ pub fn blit(fb_gen: u64, src: &[u32], pitch: usize, (x, y, w, h): (usize, usize,
         drop(d);
         row += n;
     }
+    // What this page got, the other pages lack.
+    let mut d = DISPLAY.lock();
+    if d.fb_gen == fb_gen {
+        if let Some(fb) = d.fb.as_mut().filter(|fb| fb.pages > 1) {
+            let r = gfx::Rect::new(x as i32, y as i32, w as i32, h as i32);
+            for page in (0..fb.pages).filter(|&p| p != fb.target) {
+                fb.pending[page].add(r);
+            }
+        }
+    }
     true
+}
+
+/// Before a frame's first `blit` with page flipping: picks the next page to draw on (not the
+/// one shown) and brings it up to what the screen shows now, copying what it lacks from the
+/// page shown, in strips like `blit`. False if the framebuffer changed.
+fn open_page(fb_gen: u64) -> bool {
+    let lacks = {
+        let mut d = DISPLAY.lock();
+        let current = d.windowed && d.fb_gen == fb_gen;
+        let Some(fb) = d.fb.as_mut().filter(|_| current) else { return false };
+        if fb.pages < 2 || fb.drawing {
+            return true;
+        }
+        fb.drawing = true;
+        fb.target = (fb.shown + 1) % fb.pages;
+        fb.base = fb.base0 + fb.target * fb.page_bytes;
+        core::mem::take(&mut fb.pending[fb.target])
+    };
+    for r in lacks.iter() {
+        let (top, h) = (r.y as usize, r.h as usize);
+        let mut row = 0;
+        while row < h {
+            let d = DISPLAY.lock();
+            let Some(fb) = d.fb.as_ref().filter(|_| d.windowed && d.fb_gen == fb_gen) else { return false };
+            if r.x as usize + r.w as usize > fb.area_w || top + h > fb.area_h {
+                return false;
+            }
+            let n = (128 * 1024 / r.w.max(1) as usize).clamp(1, h - row);
+            fb.copy_from_shown(*r, top + row..top + row + n);
+            drop(d);
+            row += n;
+        }
+    }
+    true
+}
+
+/// Shows the page the desktop's last frame went to (after its last `blit`), so the whole frame
+/// appears at once and never half copied. Without page flipping the frame is already shown.
+pub fn present(fb_gen: u64) {
+    let mut d = DISPLAY.lock();
+    if !d.windowed || d.fb_gen != fb_gen {
+        return;
+    }
+    if let Some(fb) = d.fb.as_mut().filter(|fb| fb.drawing) {
+        fb.drawing = false;
+        fb.shown = fb.target;
+        vbe::dispi_show_line((fb.target * fb.height) as u32);
+    }
+}
+
+/// How many screen pages the windowed desktop flips between (1: none), for `mem` and the tests.
+#[allow(dead_code)]
+pub fn pages() -> usize {
+    DISPLAY.lock().fb.as_ref().map_or(1, |fb| fb.pages)
 }
 
 /// The RGB values of the 16 colors.

@@ -75,6 +75,10 @@ the framebuffer's address; it lies below 4 GiB, and that memory is made
 write-combining (through the CPU's PAT) so drawing is fast on real
 cards. In graphics modes 0xb8000 is not the screen. The monitor's
 preferred resolution comes from its EDID (INT 10h AX=4F15h).
+On the Bochs display interface the windowed desktop draws each frame on
+a hidden page of video memory (up to 3 pages, as many as fit) and then
+shows it at once (the Y offset register), so a moving window is never
+shown half drawn. On other cards it draws on the page shown.
 
 Every task keeps a copy of its screen in memory, in the same two-byte
 format whatever the mode; the one shown is copied to the display, and

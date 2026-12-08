@@ -1906,7 +1906,7 @@ fn modifiers_through_bios_call() {
 }
 
 fn bios_disk_read() {
-    if fs::driver().is_some_and(|d| d.starts_with("usb")) {
+    if crate::fs::driver().is_some_and(|d| d.starts_with("usb")) {
         // The USB controller is ours now: the BIOS cannot reach the stick it booted from.
         println!("  (the boot disk is on USB: skipped)");
         return;

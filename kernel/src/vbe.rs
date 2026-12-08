@@ -217,6 +217,7 @@ const DISPI_YRES: u16 = 2;
 const DISPI_BPP: u16 = 3;
 const DISPI_ENABLE: u16 = 4;
 const DISPI_VIRT_WIDTH: u16 = 6;
+const DISPI_VIRT_HEIGHT: u16 = 7;
 const DISPI_X_OFFSET: u16 = 8;
 const DISPI_Y_OFFSET: u16 = 9;
 const DISPI_ENABLED: u16 = 0x01;
@@ -267,6 +268,30 @@ pub fn dispi_set(width: u32, height: u32) -> Option<(u32, u32, u32)> {
         return None;
     }
     Some((w, h, virt.max(w) * 4))
+}
+
+/// How many screens of the mode just set fit in video memory, if it is a Bochs display
+/// interface mode (set directly, or by a video BIOS that uses the interface, as in QEMU, Bochs
+/// and VirtualBox) of exactly this size, depth and pitch: pages to flip between. 1 otherwise.
+pub fn dispi_pages(width: u32, height: u32, bpp: u32, pitch: u32) -> usize {
+    if !(0xB0C0..=0xB0C5).contains(&dispi_read(DISPI_ID)) || dispi_read(DISPI_ENABLE) & DISPI_ENABLED == 0 {
+        return 1;
+    }
+    let same = dispi_read(DISPI_XRES) as u32 == width
+        && dispi_read(DISPI_YRES) as u32 == height
+        && dispi_read(DISPI_BPP) as u32 == bpp
+        && dispi_read(DISPI_VIRT_WIDTH) as u32 * bpp.div_ceil(8) == pitch
+        && dispi_read(DISPI_X_OFFSET) == 0
+        && dispi_read(DISPI_Y_OFFSET) == 0;
+    if !same {
+        return 1;
+    }
+    (dispi_read(DISPI_VIRT_HEIGHT) as u32 / height.max(1)).max(1) as usize
+}
+
+/// Shows the Bochs-interface mode's lines from `y` on (page flipping).
+pub fn dispi_show_line(y: u32) {
+    dispi_write(DISPI_Y_OFFSET, y as u16);
 }
 
 /// Turns the Bochs display interface off (before going back to a VGA mode).

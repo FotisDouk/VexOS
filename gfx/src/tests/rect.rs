@@ -204,20 +204,22 @@ fn damage_merges_in_chains() {
 }
 
 #[test]
-fn damage_cap_collapses_to_bounds() {
+fn damage_cap_merges_the_nearest() {
     let mut d = Damage::new();
     // 32 rectangles 1000 apart never merge
     for i in 0..DAMAGE_CAP as i32 {
         d.add(r(i * 1000, 0, 10, 10));
     }
     assert_eq!(d.len(), DAMAGE_CAP);
-    // the 33rd collapses everything into one box that also holds the new one
-    d.add(r(5000, 7000, 10, 10));
-    assert_eq!(d.len(), 1);
-    assert_eq!(d.bounds(), r(0, 0, 31 * 1000 + 10, 7010));
-    // and the list keeps working
-    d.add(r(-500, -500, 5, 5));
-    assert_eq!(d.len(), 2);
+    // the 33rd joins the one it is nearest to; the others stay as they are
+    d.add(r(5000, 40, 10, 10));
+    assert_eq!(d.len(), DAMAGE_CAP);
+    assert!(d.iter().any(|q| *q == r(5000, 0, 10, 50)), "{:?}", d.as_slice());
+    assert_eq!(d.iter().map(|q| q.area()).sum::<u64>(), 31 * 100 + 500);
+    // a big one that covers several swallows them
+    d.add(r(-5, -5, 3020, 20));
+    assert!(d.len() <= DAMAGE_CAP - 3, "{:?}", d.as_slice());
+    assert_eq!(d.bounds(), r(-5, -5, 31 * 1000 + 15, 55));
 }
 
 #[test]

@@ -128,8 +128,9 @@ pub const MERGE_SLACK: u64 = 512;
 /// the other, when they are side by side (touching) with equal extent, and when the gap or the
 /// non-overlap is small; two long rectangles that cross like a plus sign are not merged, because
 /// their box would repaint far more than they cover. It repeats until nothing merges any more.
-/// If the list is full (32) and the new rectangle does not merge, everything collapses into one
-/// bounding box.
+/// If the list is full (32) and the new rectangle does not merge, it is merged with the listed
+/// rectangle whose bounding box with it grows the least (and that box may merge on), so a
+/// scatter of small changes never turns into a repaint of the whole screen.
 ///
 /// **Invariant:** every pixel of every added rectangle is covered by some rectangle of the list
 /// (until `clear`, and after `clip` within the clip area). Listed rectangles may overlap.
@@ -181,9 +182,12 @@ impl Damage {
             self.rects[self.len] = r;
             self.len += 1;
         } else {
-            let all = self.bounds().union(&r);
-            self.rects[0] = all;
-            self.len = 1;
+            let grows = |q: &Rect| q.union(&r).area() - q.area();
+            let (i, _) = self.rects.iter().enumerate().min_by_key(|(_, q)| grows(q)).expect("a full list");
+            let merged = self.rects[i].union(&r);
+            self.len -= 1;
+            self.rects[i] = self.rects[self.len];
+            self.add(merged);
         }
     }
 

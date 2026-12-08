@@ -446,6 +446,7 @@ impl Manager {
         e.frame(now);
         let region = e.region;
         let ok = comp.present_region(region, e.pixels(), pointer, &mut |buf, pitch, r| display::blit(fb_gen, buf, pitch, r));
+        display::present(fb_gen);
         // a frame that took over 100 ms, or a framebuffer that changed, ends the film
         if !ok || pit::uptime_ms().saturating_sub(now) > effects::SLOW_MS {
             if !ok {
@@ -1196,6 +1197,7 @@ impl Manager {
         let ok = self.comp.frame(&mut self.desk, &self.ui, &mut ConsoleCells, pointer, &mut |buf, pitch, r| {
             display::blit(fb_gen, buf, pitch, r)
         });
+        display::present(fb_gen);
         if !ok {
             // The framebuffer changed under the copy: lay out and draw again next step.
             self.generation = u64::MAX;

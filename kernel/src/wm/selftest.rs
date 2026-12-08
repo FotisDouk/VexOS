@@ -994,6 +994,10 @@ mod live {
         let mut wm = Manager::start().expect("the windowed desktop starts");
         let fb = display::desk().expect("a graphics mode");
         assert!(fb.width >= 800 && fb.height >= 600 && display::mode().bpp == 32, "{fb:?}");
+        // On a Bochs-type card (QEMU's) frames are flipped between pages: never torn.
+        if crate::vbe::dispi_limits().is_some() {
+            assert!(display::pages() >= 2, "page flipping: {} pages", display::pages());
+        }
         // The first frame: wallpaper and taskbar on the screen, exactly the back buffer.
         wm.step();
         let (w, h) = (fb.width, fb.height);
@@ -1060,6 +1064,15 @@ mod live {
             mouse::inject([0x08, 0, 0, 0]);
             until(&mut wm, "the window moved", |wm| wm.desk.get(id).unwrap().normal == before.translate(64, -32));
             settle(&mut wm);
+            // The screen shows exactly the back buffer (with page flipping: every page caught up).
+            for i in 0..64 {
+                let (x, y) = ((i % 8) * (w - 1) / 7, (i / 8) * (h - 1) / 7);
+                let (px, py, _) = mouse::position();
+                if (x as i32 - px).abs() < 64 && (y as i32 - py).abs() < 64 {
+                    continue;
+                }
+                assert_eq!(display::desk_pixel(x, y), wm.back_pixel(x, y), "after the drag: {x},{y}");
+            }
             // Where the title bar was is wallpaper now (no leftovers); the pointer is elsewhere.
             let (x, y) = ((f.title.x + 4) as usize, (f.title.y + 20) as usize);
             assert_eq!(wm.back_pixel(x, y), wallpaper_at(&wm, x, y));
