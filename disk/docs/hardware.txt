@@ -204,14 +204,19 @@ processor to the next one. There is no APIC support yet.
 
 Disks
 -----
-The system only uses the disk it booted from. Two ways to reach it:
+The system only uses the disk it booted from. Three ways to reach it:
+  AHCI DMA    the system drives a SATA controller in AHCI mode itself
+              (most PCs since about 2008): the disk moves the data to
+              and from memory by itself (DMA), up to 4 MiB per
+              command. The controller is found on the PCI bus.
   ATA PIO     the system drives an IDE/ATA disk controller itself
               (ports 0x1f0-0x1f7 and 0x170-0x177, master and slave,
-              28- and 48-bit LBA). Used when the boot disk is such a
-              disk: the first 18 sectors read through ATA must match
-              what the BIOS reads.
-  BIOS        everything else: SATA disks in AHCI mode, USB sticks,
-              NVMe, ... The system switches the CPU back to real mode,
+              28- and 48-bit LBA).
+              Either is used when the boot disk is such a disk: the
+              first 18 sectors read through it must match what the
+              BIOS reads. The SATA ports that are not the boot disk
+              are left as the BIOS had them.
+  BIOS        everything else: USB sticks, NVMe, ... The system switches the CPU back to real mode,
               calls INT 13h, and switches back. While it does, the
               timer and keyboard go to the BIOS: keys typed during a
               disk access may be lost and the uptime clock loses time

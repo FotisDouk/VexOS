@@ -386,6 +386,28 @@ const PDE_PWT: u64 = 1 << 3;
 const PDE_PCD: u64 = 1 << 4;
 const PDE_PAT: u64 = 1 << 12;
 
+/// Makes device registers at `[base, base + len)` (below 4 GiB) uncached, whatever the firmware's
+/// memory types say: reads and writes of registers must reach the device, in order.
+pub fn set_uncached(base: u64, len: u64) {
+    if base.saturating_add(len) > 4 * GIB || len == 0 {
+        return;
+    }
+    let pml4 = table(kernel_cr3());
+    let mut page = base / PAGE_2M * PAGE_2M;
+    while page < base + len {
+        unsafe {
+            let pdpt = table((*pml4)[0]);
+            let pd = table((*pdpt)[(page / GIB) as usize]);
+            let entry = &mut (*pd)[((page % GIB) / PAGE_2M) as usize];
+            if *entry & LARGE != 0 {
+                *entry = (*entry & !(PDE_PWT | PDE_PAT)) | PDE_PCD;
+            }
+        }
+        crate::cpu::invlpg(page);
+        page += PAGE_2M;
+    }
+}
+
 /// Makes `[base, base + len)` write-combining, so drawing into a framebuffer is fast on real
 /// hardware (the BIOS usually leaves video memory uncached, which is many times slower). Only for
 /// addresses between 1 GiB and 4 GiB outside the program window: their tables are stage2's, which

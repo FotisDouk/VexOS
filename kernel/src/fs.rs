@@ -1,10 +1,11 @@
 //! The boot disk and its file system.
 //!
-//! At boot the disk the BIOS booted from is opened through INT 13h. If an ATA disk has the same
-//! contents (sector 0 and the superblock), the native ATA driver is used for it instead, since it
-//! is much faster. The KFS file system on it is mounted; raw sector access works even when it is
+//! At boot the disk the BIOS booted from is opened through INT 13h. If an ATA (IDE) or a SATA
+//! (AHCI) disk has the same contents (sector 0 and the superblock), its native driver is used
+//! instead: much faster, and with no BIOS calls (which stop the system while they run). The KFS file system on it is mounted; raw sector access works even when it is
 //! not formatted.
 
+use crate::ahci::{self, AhciDisk};
 use crate::ata::{self, AtaDisk};
 use crate::bios::BiosDisk;
 use crate::sync::SpinLock;
@@ -63,7 +64,10 @@ fn read_sectors(dev: &mut dyn BlockDevice, lba: u64, count: usize) -> Option<Vec
 /// Opens the boot disk with the best driver and mounts its file system. Returns a description.
 pub fn init(boot_drive: u8) -> String {
     let mut bios = BiosDisk::open(boot_drive);
+    // Read through the BIOS before the SATA probe takes the controller's ports.
+    let reference = bios.as_mut().and_then(|b| read_sectors(b, 0, kfs::SUPERBLOCK_LBA as usize + 1));
     let mut atas = ata::probe();
+    let mut sata = ahci::probe();
 
     let mut list = Vec::new();
     if let Some(b) = &bios {
@@ -72,19 +76,32 @@ pub fn init(boot_drive: u8) -> String {
     for a in &atas {
         list.push(alloc::format!("{}: {} MiB, {}", a.name(), a.sector_count() / 2048, a.model));
     }
+    for a in &sata {
+        list.push(alloc::format!("{}: {} MiB, {}", a.name(), a.sector_count() / 2048, a.model));
+    }
     *DISKS.lock() = list;
 
-    // Prefer an ATA disk with the same first sectors as the BIOS boot disk.
-    let reference = bios.as_mut().and_then(|b| read_sectors(b, 0, kfs::SUPERBLOCK_LBA as usize + 1));
-    let same = |a: &mut AtaDisk| {
-        reference.as_ref().is_some_and(|r| read_sectors(a, 0, kfs::SUPERBLOCK_LBA as usize + 1).as_ref() == Some(r))
+    // Prefer an ATA or SATA disk with the same first sectors as the BIOS boot disk.
+    let same = |d: &mut dyn BlockDevice| {
+        reference.as_ref().is_some_and(|r| read_sectors(d, 0, kfs::SUPERBLOCK_LBA as usize + 1).as_ref() == Some(r))
     };
-    let (driver, device): (String, Device) = match atas.iter_mut().position(same) {
-        Some(i) => {
+    let ata_match = atas.iter_mut().position(|a: &mut AtaDisk| same(a));
+    let sata_match = if ata_match.is_none() { sata.iter_mut().position(|a: &mut AhciDisk| same(a)) } else { None };
+    // The SATA ports not used go back to the firmware.
+    let chosen = sata_match.map(|i| sata.swap_remove(i));
+    for disk in sata {
+        disk.release();
+    }
+    let (driver, device): (String, Device) = match (ata_match, chosen) {
+        (Some(i), _) => {
             let disk = atas.swap_remove(i);
             (alloc::format!("{} (ATA PIO)", disk.name()), Box::new(disk))
         }
-        None => match bios {
+        (None, Some(disk)) => {
+            disk.keep();
+            (alloc::format!("{} (AHCI DMA)", disk.name()), Box::new(disk))
+        }
+        (None, None) => match bios {
             Some(b) => (alloc::format!("bios {:#04x} (INT 13h)", b.drive()), Box::new(b)),
             None => return String::from("no usable boot disk (INT 13h extensions missing)"),
         },

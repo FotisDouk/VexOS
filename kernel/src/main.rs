@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod acpi;
+mod ahci;
 mod ata;
 mod bios;
 mod boot_info;
@@ -28,6 +29,7 @@ mod keyboard;
 mod mouse;
 mod paging;
 mod paint;
+mod pci;
 mod pic;
 mod picture;
 mod pit;
@@ -136,6 +138,7 @@ extern "C" fn kernel_main(boot_info: *const BootInfo) -> ! {
         println!("{label:<14}{start:#x} - {:#x} ({} MiB)", start + size, size / (1024 * 1024));
     }
 
+    pci::scan();
     println!("Disk:         {}", fs::init(info.boot_drive as u8));
 
     rtc::init();

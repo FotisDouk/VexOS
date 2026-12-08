@@ -99,7 +99,14 @@ pub fn call(vector: u8, regs: Regs) -> Regs {
         let keys = crate::keyboard::bios_enter();
         // The trampoline keeps CR3 in 32 bits: every PML4 is below 4 GiB (`paging`). A program's
         // system call runs on the program's stack, so its tables must stay loaded.
+        // A disk call finds the SATA ports the way the firmware left them.
+        if vector == 0x13 {
+            crate::ahci::lend();
+        }
         trampoline();
+        if vector == 0x13 {
+            crate::ahci::take_back();
+        }
         // Before the bytes `poll_pending` reads, which came after the ones the BIOS took.
         crate::keyboard::bios_leave(keys);
         // Pick up what the PIC reset may have hidden (see `keyboard::poll_pending`).

@@ -79,9 +79,10 @@ and the bitmap after it) can lose every file. Examples:
 disks                                                  list disks
 -------------------------------------------------------------------
   disks
-Lists the IDE/ATA disks found on the legacy ports and which driver the
-boot disk uses: "ATA PIO" (the system talks to the disk controller
-itself) or "BIOS INT 13h" (it asks the BIOS). See hardware.txt.
+Lists the IDE/ATA disks found on the legacy ports, the SATA disks on
+AHCI controllers, and which driver the boot disk uses: "ATA PIO" or
+"AHCI DMA" (the system talks to the disk controller itself) or "BIOS
+INT 13h" (it asks the BIOS). See hardware.txt.
 
 mouse                                           the PS/2 mouse
 -------------------------------------------------------------------
