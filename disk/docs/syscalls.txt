@@ -64,8 +64,8 @@ address and a length.
    (Alt+Tab alone stays 0x209). For example Alt+F4 = 0x4113,
    Ctrl+Alt+Left = 0x6102, Shift+Tab = 0x1009, Ctrl+Esc = 0x201B,
    Win+Ctrl+d = 0xA064. Shift alone does not change an arrow (0x102).
-   They come only from a PS/2 keyboard (or a USB keyboard the BIOS
-   emulates as one), not from a serial terminal.
+   They come only from a PS/2 or USB keyboard, not from a serial
+   terminal.
    Ctrl+C does not return: it stops the program. Keys are not echoed.
    On the text desktop, Alt+Tab and Alt+H switch tasks instead, and only
    the task in front gets keys: a program in a task behind waits here.

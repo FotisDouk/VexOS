@@ -45,6 +45,20 @@ impl<T> SpinLock<T> {
         SpinLockGuard { lock: self, restore_interrupts }
     }
 
+    /// The lock if it is free, without waiting: for interrupt handlers, which must never spin.
+    pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
+        let restore_interrupts = cpu::interrupts_enabled();
+        cpu::cli();
+        if self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            if restore_interrupts {
+                cpu::sti();
+            }
+            return None;
+        }
+        HELD.fetch_add(1, Ordering::Relaxed);
+        Some(SpinLockGuard { lock: self, restore_interrupts })
+    }
+
     pub unsafe fn force_unlock(&self) {
         if self.locked.swap(false, Ordering::Release) {
             HELD.fetch_sub(1, Ordering::Relaxed);

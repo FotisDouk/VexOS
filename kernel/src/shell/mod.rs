@@ -517,6 +517,7 @@ const COMMANDS: &[Command] = &[
     cmd(Y, "disks", &[], "", "list disks and the boot disk's driver", cmd_disks),
     cmd(Y, "mouse", &[], "[on | off]", "show the PS/2 mouse, or turn it on or off (saved)", cmd_mouse)
         .opts(&[opt!('t', "test", "print every mouse event until a key is pressed")]),
+    cmd(Y, "usb", &[], "[on | off]", "show USB devices, or let the system or the BIOS drive USB (saved)", cmd_usb),
     cmd(Y, "mem", &[], "", "show heap usage and the memory map", cmd_mem)
         .opts(&[opt!('s', "summary", "heap and total usable RAM only")]),
     cmd(Y, "cpuinfo", &[], "", "show CPU vendor, model and features", cmd_cpuinfo),

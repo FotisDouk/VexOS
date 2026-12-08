@@ -87,8 +87,9 @@ INT 13h" (it asks the BIOS). See hardware.txt.
 mouse                                           the PS/2 mouse
 -------------------------------------------------------------------
   mouse [-t] [on | off]
-Without arguments it shows whether a PS/2 mouse was found, the pointer's
-position (in pixels, and as text column and row) and the buttons held:
+Without arguments it shows whether a PS/2 mouse was found (and a USB
+mouse, once one was used), the pointer's position (in pixels, and as
+text column and row) and the buttons held:
   PS/2 mouse: found
   Pointer:    x 120, y 48 (column 15, row 3)
   Buttons:    none
@@ -100,6 +101,23 @@ found yet, and says so if there still is none.
                     right, 5 up; "left down", "left up", ...) until a
                     key is pressed, to try a mouse on a new computer
 The mouse is used on the desktop and in paint only: mouse.txt.
+
+usb                                                     USB devices
+-------------------------------------------------------------------
+  usb [on | off]
+Without arguments it lists each xHCI controller the system drives and
+what is plugged into each port: its name, speed, and what the system
+does with it, e.g.
+  USB: xHCI 00:03.0: disk 64 MiB, keyboard, mouse
+  xHCI 00:03.0 (8 ports, 64-bit DMA)
+    port 1: QEMU USB HARDDRIVE, 5 Gb/s: disk, 64 MiB (QEMU QEMU HARDDISK)
+    port 6: QEMU USB Keyboard, 480 Mb/s: keyboard
+    port 7: QEMU USB Mouse, 480 Mb/s: mouse
+A device plugged in after the start is set up when it is next looked
+at (here, or when a task reads keys). 'usb off' leaves USB to the BIOS
+from the next start, 'usb on' takes it back; the choice is saved in
+/system/usb.cfg. Holding Shift while the PC starts also leaves USB to
+the BIOS, for that start only. See hardware.txt, "USB".
 
 mem                                               memory information
 -------------------------------------------------------------------

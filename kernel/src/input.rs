@@ -130,6 +130,8 @@ enum Event {
 
 /// Decodes all pending input and delivers it (see the module comment).
 pub fn pump() {
+    // USB devices plugged in or pulled out since the last look.
+    crate::usb::service();
     const MAX: usize = 32;
     let mut events: [Option<Event>; MAX] = [const { None }; MAX];
     let mut n = 0;

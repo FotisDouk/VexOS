@@ -397,7 +397,10 @@ fn handle_irq(irq: u8) {
         return;
     }
     match irq {
-        pic::IRQ_TIMER => pit::tick(),
+        pic::IRQ_TIMER => {
+            pit::tick();
+            crate::usb::tick();
+        }
         pic::IRQ_KEYBOARD | pic::IRQ_MOUSE => keyboard::handle_irq(),
         _ => {}
     }

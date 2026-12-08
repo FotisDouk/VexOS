@@ -353,10 +353,20 @@ fn elf_to_flat(elf: &[u8]) -> Result<Vec<u8>> {
 fn qemu_command(image: &Path, extra: &[String]) -> Result<Command> {
     let qemu = find_tool("QEMU", "qemu-system-x86_64", &qemu_fallbacks())?;
     let mut cmd = Command::new(qemu);
-    cmd.current_dir(build_dir())
-        .arg("-drive")
-        .arg(format!("format=raw,file={}", image.file_name().unwrap().to_string_lossy()))
-        .args(["-m", "512M", "-no-reboot"]);
+    let file = image.file_name().unwrap().to_string_lossy().into_owned();
+    cmd.current_dir(build_dir());
+    // `--usb`: the image is a USB stick on an xHCI controller, with a USB keyboard and mouse.
+    let usb = extra.iter().any(|a| a == "--usb");
+    let extra: Vec<String> = extra.iter().filter(|a| *a != "--usb").cloned().collect();
+    if usb {
+        cmd.args(["-drive", &format!("if=none,id=stick,format=raw,file={file}")]);
+        cmd.args(["-device", "qemu-xhci,id=xhci"]);
+        cmd.args(["-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=1"]);
+        cmd.args(["-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"]);
+    } else {
+        cmd.arg("-drive").arg(format!("format=raw,file={file}"));
+    }
+    cmd.args(["-m", "512M", "-no-reboot"]);
     // The standard VGA with 64 MiB of video memory, so graphics modes up to 4K and beyond fit
     // (`display`), unless the extra arguments choose a display device themselves.
     let display_device = |a: &String| {
@@ -366,7 +376,7 @@ fn qemu_command(image: &Path, extra: &[String]) -> Result<Command> {
     if !extra.iter().any(display_device) {
         cmd.args(["-device", "VGA,vgamem_mb=64"]);
     }
-    cmd.args(extra);
+    cmd.args(&extra);
     Ok(cmd)
 }
 

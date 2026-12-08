@@ -29,6 +29,9 @@ struct Disk {
 
 static DISK: SpinLock<Option<Disk>> = SpinLock::new(None);
 static DISKS: SpinLock<Vec<String>> = SpinLock::new(Vec::new());
+/// The boot disk's first sectors as the BIOS read them, while the BIOS is still the driver: a
+/// USB disk found later with the same sectors is the boot disk (`adopt_usb`).
+static REFERENCE: SpinLock<Option<Vec<u8>>> = SpinLock::new(None);
 
 #[derive(Debug)]
 pub enum FsError {
@@ -102,7 +105,10 @@ pub fn init(boot_drive: u8) -> String {
             (alloc::format!("{} (AHCI DMA)", disk.name()), Box::new(disk))
         }
         (None, None) => match bios {
-            Some(b) => (alloc::format!("bios {:#04x} (INT 13h)", b.drive()), Box::new(b)),
+            Some(b) => {
+                *REFERENCE.lock() = reference.clone();
+                (alloc::format!("bios {:#04x} (INT 13h)", b.drive()), Box::new(b))
+            }
             None => return String::from("no usable boot disk (INT 13h extensions missing)"),
         },
     };
@@ -116,6 +122,32 @@ pub fn init(boot_drive: u8) -> String {
     let description = alloc::format!("{driver}, {} MiB, {status}", sectors / 2048);
     *DISK.lock() = Some(Disk { driver, state });
     description
+}
+
+/// After `usb::init`: lists the USB disks, and if the boot disk was read through the BIOS and
+/// one of them has the same first sectors, makes it the boot disk (once the USB controller is
+/// ours, the BIOS cannot read a USB stick any more). Returns the new driver's description.
+pub fn adopt_usb(mut disks: Vec<crate::usb::UsbDisk>) -> Option<String> {
+    {
+        let mut list = DISKS.lock();
+        for d in &disks {
+            list.push(alloc::format!("{}: {} MiB, {}", d.name(), d.sector_count() / 2048, d.model));
+        }
+    }
+    let reference = REFERENCE.lock().take()?;
+    let index = disks
+        .iter_mut()
+        .position(|d| read_sectors(d, 0, kfs::SUPERBLOCK_LBA as usize + 1).as_ref() == Some(&reference))?;
+    let disk = disks.swap_remove(index);
+    let driver = alloc::format!("{} (USB mass storage)", disk.name());
+    let sectors = disk.sector_count();
+    let state = remount_device(Box::new(disk));
+    let status = match state {
+        State::Mounted(_) => "KFS mounted",
+        State::Unformatted(_) => "no file system",
+    };
+    *DISK.lock() = Some(Disk { driver: driver.clone(), state });
+    Some(alloc::format!("{driver}, {} MiB, {status}", sectors / 2048))
 }
 
 /// Runs `f` on the mounted file system.

@@ -214,6 +214,21 @@ pub(super) fn cmd_disks(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
 
 /// `mouse`: the PS/2 mouse's state; `mouse on|off` turns it on or off and saves that in
 /// `/system/mouse.cfg`; `mouse -t` prints every event until a key is pressed.
+pub(super) fn cmd_usb(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult {
+    match a.pos.as_slice() {
+        [] => {
+            write!(out, "{}", crate::usb::report())?;
+            Ok(())
+        }
+        [word] if *word == "on" || *word == "off" => {
+            crate::usb::set_enabled(*word == "on")?;
+            writeln!(out, "USB {word} from the next start (saved in {})", crate::usb::CONFIG_PATH)?;
+            Ok(())
+        }
+        _ => Err(CmdError::Usage),
+    }
+}
+
 pub(super) fn cmd_mouse(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult {
     use crate::mouse::{self, Action, Status};
     match (a.pos.as_slice(), a.has('t')) {
@@ -226,6 +241,9 @@ pub(super) fn cmd_mouse(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
                 (Status::NotProbed, _) => "off: not looked for ('mouse on' looks for it)",
             };
             writeln!(out, "PS/2 mouse: {line}")?;
+            if mouse::usb_found() {
+                writeln!(out, "USB mouse:  found{}", if mouse::is_enabled() { "" } else { ", turned off" })?;
+            }
             let (x, y, buttons) = mouse::position();
             let (cell_w, cell_h) = crate::display::cell_px();
             writeln!(out, "Pointer:    x {x}, y {y} (column {}, row {})", x as usize / cell_w, y as usize / cell_h)?;
@@ -235,7 +253,7 @@ pub(super) fn cmd_mouse(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
             Ok(())
         }
         ([], true) => {
-            if mouse::status() != Status::Found || !mouse::is_enabled() {
+            if !mouse::usable() {
                 return Err("no working mouse (see 'mouse')".into());
             }
             let _grab = mouse::grab(mouse::Use::Events);
@@ -258,6 +276,7 @@ pub(super) fn cmd_mouse(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
             match (on, status) {
                 (false, _) => writeln!(out, "Mouse off (saved in {})", mouse::CONFIG_PATH)?,
                 (true, Status::Found) => writeln!(out, "Mouse on (saved in {})", mouse::CONFIG_PATH)?,
+                (true, _) if mouse::usb_found() => writeln!(out, "Mouse on (saved in {})", mouse::CONFIG_PATH)?,
                 (true, _) => writeln!(out, "Mouse on (saved in {}), but no PS/2 mouse was found", mouse::CONFIG_PATH)?,
             }
             Ok(())

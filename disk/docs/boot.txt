@@ -61,9 +61,12 @@ COM1. In order it:
   d. sets up the interrupt controller (8259 PIC), the BIOS call
      trampoline, gets the video BIOS's font, and sets up the timer (100
      ticks per second) and the keyboard, and turns interrupts on
-  e. shows the memory map and the disk; picks the disk driver (ATA if
-     the disk is an IDE disk the BIOS also sees as the boot disk, else
-     BIOS calls) and mounts KFS; reads the clock and
+  e. shows the memory map and the disk; picks the disk driver (AHCI or
+     ATA if the disk is a SATA or IDE disk the BIOS also sees as the
+     boot disk, else BIOS calls) and mounts KFS; takes the USB
+     controllers (unless Shift is held or /system/usb.cfg says 'usb
+     off') and moves the boot disk to USB if it is a USB stick the
+     system can drive; reads the clock and
      /system/clock.cfg, and the colors in /system/theme.cfg; looks for a
      PS/2 mouse (not if /system/mouse.cfg says 'mouse off', mouse.txt)
   f. runs its self-tests of the machine: CPU faults, timer, clock,

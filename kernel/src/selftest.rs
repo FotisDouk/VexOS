@@ -153,6 +153,9 @@ pub fn run() {
     test_only("the Task View composes cleanly", crate::wm::selftest::task_view_compose);
     test_only("paint and gview in windows", paint::selftest::in_windows);
     every_boot("BIOS disk read", bios_disk_read);
+    test_only("USB keyboard and mouse reports", usb_reports);
+    #[cfg(feature = "qemu-test")]
+    test_only("USB devices", usb_devices);
     #[cfg(feature = "qemu-test")]
     test_only("keyboard byte survives a BIOS call", key_byte_after_bios_call);
     #[cfg(feature = "qemu-test")]
@@ -1903,6 +1906,11 @@ fn modifiers_through_bios_call() {
 }
 
 fn bios_disk_read() {
+    if fs::driver().is_some_and(|d| d.starts_with("usb")) {
+        // The USB controller is ours now: the BIOS cannot reach the stick it booted from.
+        println!("  (the boot disk is on USB: skipped)");
+        return;
+    }
     let drive = boot_info::get().expect("no BootInfo").boot_drive as u8;
     let mut disk = BiosDisk::open(drive).expect("INT 13h extensions not available for the boot drive");
     let mut buf = vec![0u8; 2 * SECTOR];
@@ -1910,6 +1918,63 @@ fn bios_disk_read() {
     assert_eq!(&buf[510..512], &[0x55, 0xAA], "LBA 0 is not a boot sector");
     disk.read(kfs::SUPERBLOCK_LBA as u64, &mut buf[..SECTOR]).expect("reading the superblock failed");
     assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()), kfs::MAGIC, "no KFS superblock");
+}
+
+fn usb_reports() {
+    use crate::usb::{key_scancodes, mouse_packet};
+    let codes = |prev: [u8; 8], now: [u8; 8]| {
+        let mut out = Vec::new();
+        key_scancodes(&prev, &now, &mut |code, make| out.push((code, make)));
+        out
+    };
+    let none = [0u8; 8];
+    let a = [0, 0, 0x04, 0, 0, 0, 0, 0];
+    assert_eq!(codes(none, a), [(0x1E, true)], "a down");
+    assert_eq!(codes(a, none), [(0x1E, false)], "a up");
+    // Left Shift and a together; then Shift up while a stays.
+    let shift_a = [0x02, 0, 0x04, 0, 0, 0, 0, 0];
+    assert_eq!(codes(none, shift_a), [(0x2A, true), (0x1E, true)], "Shift+a");
+    assert_eq!(codes(shift_a, a), [(0x2A, false)], "Shift up");
+    // Extended keys: Up, right Ctrl, Delete; a second key keeps the first held.
+    assert_eq!(codes(none, [0, 0, 0x52, 0, 0, 0, 0, 0]), [(0xE048, true)], "Up");
+    assert_eq!(codes(none, [0x10, 0, 0x4C, 0, 0, 0, 0, 0]), [(0xE01D, true), (0xE053, true)], "RCtrl+Del");
+    assert_eq!(codes(a, [0, 0, 0x04, 0x05, 0, 0, 0, 0]), [(0x30, true)], "b while a is held");
+    // "Too many keys" changes nothing; an unknown usage is ignored.
+    assert_eq!(codes(a, [0, 0, 1, 1, 1, 1, 1, 1]), [], "rollover");
+    assert_eq!(codes(none, [0, 0, 0x90, 0, 0, 0, 0, 0]), [], "unknown key");
+
+    // Mouse: right 5, down 3 with the left button; the PS/2 packet has y up.
+    let p = crate::mouse::Packet::parse(mouse_packet(&[0x01, 5, 3, 0]));
+    assert_eq!((p.buttons, p.dx, p.dy, p.dz), (1, 5, -3, 0), "move and left button");
+    let p = crate::mouse::Packet::parse(mouse_packet(&[0x06, (-128i8) as u8, (-1i8) as u8, 1]));
+    assert_eq!((p.buttons, p.dx, p.dy, p.dz), (6, -128, 1, -1), "far left, up, wheel up");
+    let p = crate::mouse::Packet::parse(mouse_packet(&[0, 0, 0]));
+    assert_eq!((p.dx, p.dy, p.dz), (0, 0, 0), "a 3-byte report");
+}
+
+/// With `cargo xtask test --usb` (an xHCI controller with a USB stick, keyboard and mouse):
+/// every device was set up, and the boot disk is the stick.
+#[cfg(feature = "qemu-test")]
+fn usb_devices() {
+    if !crate::usb::taken() {
+        println!("  (no xHCI controller: skipped)");
+        return;
+    }
+    let (devices, problems) = crate::usb::counts();
+    let report = crate::usb::report();
+    assert_eq!(problems, 0, "devices not set up:\n{report}");
+    assert!(devices > 0, "no USB device found:\n{report}");
+    let (keyboards, mice) = crate::usb::input_devices();
+    println!("  {devices} devices: {keyboards} keyboards, {mice} mice");
+    for line in report.lines() {
+        println!("  | {line}");
+    }
+    // A USB disk is there only with `--usb`, which boots from it.
+    if report.contains(": disk, ") || report.contains("; disk, ") {
+        let driver = fs::driver().unwrap_or_default();
+        assert!(driver.contains("USB mass storage"), "the boot disk is {driver}:\n{report}");
+        assert!(keyboards == 1 && mice == 1, "keyboards and mice:\n{report}");
+    }
 }
 
 fn ram_disk_fs() {

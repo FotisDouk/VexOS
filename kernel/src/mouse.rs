@@ -91,6 +91,9 @@ static STATUS_NOW: AtomicU8 = AtomicU8::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(true);
 /// The mouse sends 4-byte packets with a wheel byte (IntelliMouse, device id 3 or 4).
 static WHEEL: AtomicBool = AtomicBool::new(false);
+/// A USB mouse has sent a report (`usb_packet`), and whether it sends a wheel byte.
+static USB_MOUSE: AtomicBool = AtomicBool::new(false);
+static USB_WHEEL: AtomicBool = AtomicBool::new(false);
 /// Serialises talking to the controller outside the IRQ handlers (a lock holder has interrupts
 /// off, so no IRQ handler takes the controller's answers away meanwhile).
 static CONTROLLER: SpinLock<()> = SpinLock::new(());
@@ -108,12 +111,22 @@ pub fn is_enabled() -> bool {
 }
 
 fn working() -> bool {
-    status() == Status::Found && is_enabled()
+    (status() == Status::Found || USB_MOUSE.load(Ordering::Relaxed)) && is_enabled()
+}
+
+/// A USB mouse has been used (see `usb`).
+pub fn usb_found() -> bool {
+    USB_MOUSE.load(Ordering::Acquire)
+}
+
+/// Some mouse, PS/2 or USB, works and is turned on.
+pub fn usable() -> bool {
+    working()
 }
 
 /// The mouse has a wheel (it answered the IntelliMouse knock).
 pub fn has_wheel() -> bool {
-    WHEEL.load(Ordering::Acquire)
+    WHEEL.load(Ordering::Acquire) || USB_WHEEL.load(Ordering::Acquire)
 }
 
 // --- Talking to the controller (only while holding `CONTROLLER`) ---
@@ -455,6 +468,11 @@ pub fn irq_byte(byte: u8) {
     );
     DECODER_TICK.store(decoder.last_tick, Ordering::Relaxed);
     let Some(bytes) = packet else { return };
+    queue(bytes);
+}
+
+/// Adds a packet to the ring (interrupts off: from an IRQ handler, or `inject`).
+fn queue(bytes: [u8; 4]) {
     let head = HEAD.load(Ordering::Relaxed);
     let next = (head + 1) % RING;
     if next == TAIL.load(Ordering::Acquire) {
@@ -462,6 +480,18 @@ pub fn irq_byte(byte: u8) {
     }
     PACKETS[head].store(u32::from_le_bytes(bytes), Ordering::Relaxed);
     HEAD.store(next, Ordering::Release);
+}
+
+/// A USB mouse report as a PS/2 packet (from the timer IRQ, see `usb`). `wheel`: the report
+/// had a wheel byte.
+pub fn usb_packet(bytes: [u8; 4], wheel: bool) {
+    USB_MOUSE.store(true, Ordering::Release);
+    if wheel {
+        USB_WHEEL.store(true, Ordering::Release);
+    }
+    if is_enabled() {
+        queue(bytes);
+    }
 }
 
 /// A packet is waiting (wakes tasks waiting for input).
@@ -841,12 +871,7 @@ pub fn pointer() -> Option<(i32, i32)> {
 pub fn inject(bytes: [u8; 4]) {
     let restore = crate::cpu::interrupts_enabled();
     crate::cpu::cli();
-    let head = HEAD.load(Ordering::Relaxed);
-    let next = (head + 1) % RING;
-    if next != TAIL.load(Ordering::Acquire) {
-        PACKETS[head].store(u32::from_le_bytes(bytes), Ordering::Relaxed);
-        HEAD.store(next, Ordering::Release);
-    }
+    queue(bytes);
     if restore {
         crate::cpu::sti();
     }

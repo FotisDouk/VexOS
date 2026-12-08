@@ -119,8 +119,9 @@ triangles, and a texture up to 4096 by 4096 pixels.
 
 The keyboard
 ------------
-A PS/2 keyboard (USB keyboards work through the BIOS's legacy USB
-support), US layout, scancode set 1, read from port 0x60 on interrupt 1.
+A PS/2 keyboard or a USB keyboard (see USB below), US layout, scancode
+set 1, read from port 0x60 on interrupt 1; a USB keyboard's keys are
+turned into the same scancodes.
 Keys: letters, digits, punctuation, Enter, Backspace, Tab, Escape,
 arrows, Home, End, PgUp, PgDn, Insert, Delete, Shift, Ctrl, Caps Lock,
 Num Lock (on at boot: the number pad types digits; with it off, the pad
@@ -148,9 +149,9 @@ the system finds the start of a packet again after a lost byte). A
 mouse with a wheel is asked to switch to the IntelliMouse mode at start
 (sample rates 200, 100, 80, then its id); it then sends 4 bytes, the
 last one the wheel, and 'mouse' says "found, with a wheel". Any other
-mouse stays on 3-byte packets. A USB mouse works only if the BIOS
-emulates a PS/2 mouse for it. The position, the pointer and who gets the
-clicks are in mouse.txt.
+mouse stays on 3-byte packets. A USB mouse (see USB below) gives the
+same packets. The position, the pointer and who gets the clicks are in
+mouse.txt.
 
 The serial port
 ---------------
@@ -216,7 +217,8 @@ The system only uses the disk it booted from. Three ways to reach it:
               first 18 sectors read through it must match what the
               BIOS reads. The SATA ports that are not the boot disk
               are left as the BIOS had them.
-  BIOS        everything else: USB sticks, NVMe, ... The system
+  USB         a USB stick or disk on an xHCI controller (see USB).
+  BIOS        everything else: NVMe, USB on older PCs, ... The system
               switches the CPU back to real mode, calls INT 13h, and
               switches back. While it does, the timer and keyboard go
               to the BIOS: keys typed during a disk access may be
@@ -230,6 +232,28 @@ The system only uses the disk it booted from. Three ways to reach it:
               does not stay held.
 'disks' and 'df' show which is used.
 
+USB
+---
+The system drives xHCI controllers (USB 3; every PC since about 2013
+has one, and its ports also take USB 2 and 1 devices) itself, found on
+the PCI bus, polled 100 times a second (no interrupts). It uses:
+  keyboards   in "boot" mode: the keys become PS/2 scancodes, so they
+              work everywhere a PS/2 keyboard does, Ctrl-C included.
+              Held keys repeat after half a second, 30 times a second.
+  mice        in "boot" mode: buttons, movement, and the wheel if the
+              mouse sends it then. 'mouse off' turns them off too.
+  disks       USB sticks and disks (bulk-only, SCSI, 512-byte sectors):
+              if the PC booted from one, it becomes the boot disk
+              ("USB mass storage" in 'disks' and 'df').
+Devices plugged in later are set up the next time a task reads keys.
+Taking a controller ends the BIOS's own USB support: the BIOS can then no
+longer read a USB stick or see a USB keyboard. If the system cannot
+drive a device the BIOS could, hold Shift while the PC starts (USB is
+then left to the BIOS for that start), or use 'usb off' (saved, from the
+next start). Not used: hubs (and what is plugged into them), USB 1/2-
+only controllers (UHCI, OHCI, EHCI, left to the BIOS), sound, cameras,
+networking. 'usb' lists the devices (commands/system.txt).
+
 Power
 -----
 'shutdown' uses ACPI: it finds the FADT and the \_S5 sleep type in the
@@ -239,8 +263,7 @@ DSDT and writes them to the PM1 control port. 'shutdown -r' restarts
 What is NOT supported
 ---------------------
 UEFI booting (and with it UEFI's GOP graphics), multiple processors
-(only the first core runs), the APIC, PCI device drivers, networking,
-sound (except the PC speaker by hand), USB (except through BIOS
-emulation), mice other than PS/2, drawing graphics (graphics modes show
-text, plus the full-screen pictures of 'gview' and 'paint'), and memory
-above 4 GiB (it is listed by 'mem' but not used).
+(only the first core runs), the APIC, networking, sound (except the PC
+speaker by hand), USB hubs and USB 1/2-only controllers, NVMe disks
+(read through the BIOS), and graphics cards' own drivers (the screen is
+set up through the VESA BIOS).

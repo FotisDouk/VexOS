@@ -1,6 +1,6 @@
 //! PIT channel 0 as the system tick.
 
-use crate::port::outb;
+use crate::port::{inb, outb};
 use crate::task;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,6 +23,38 @@ pub fn init() {
         outb(COMMAND, MODE_CHANNEL0_SQUARE);
         outb(CHANNEL0, divisor as u8);
         outb(CHANNEL0, (divisor >> 8) as u8);
+    }
+}
+
+/// Channel 0's current count. In mode 3 it counts down by 2 per clock from `DIVISOR`, twice
+/// per tick.
+fn count() -> u16 {
+    let restore = crate::cpu::interrupts_enabled();
+    crate::cpu::cli();
+    let value = unsafe {
+        outb(COMMAND, 0x00); // latch channel 0
+        let low = inb(CHANNEL0) as u16;
+        (inb(CHANNEL0) as u16) << 8 | low
+    };
+    if restore {
+        crate::cpu::sti();
+    }
+    value
+}
+
+/// Waits at least `us` microseconds by counting PIT clocks, so it also works with interrupts off
+/// (where `ticks` stands still). For short waits in drivers; it does not let other tasks run.
+pub fn delay_us(us: u64) {
+    // In half clocks: the count goes down by 2 per clock.
+    let target = us * PIT_FREQUENCY * 2 / 1_000_000;
+    let mut elapsed = 0u64;
+    let mut last = count();
+    while elapsed < target {
+        let now = count();
+        let down = if now <= last { last - now } else { last + DIVISOR - now };
+        elapsed += down as u64;
+        last = now;
+        core::hint::spin_loop();
     }
 }
 

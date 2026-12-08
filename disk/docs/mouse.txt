@@ -184,12 +184,11 @@ the result in a line like
 
 Hardware
 --------
-Only a PS/2 mouse is supported: it is read from the keyboard
-controller's second port (hardware.txt). A USB mouse works only if the
-BIOS makes it look like a PS/2 mouse ("legacy USB support"), and not
-every BIOS does. Many laptop touchpads are PS/2 and should work. There is
-no USB mouse driver. A wheel is used if the mouse has one (it is asked
-for when the mouse starts, and paint is the only user). With no PS/2
+A PS/2 mouse is read from the keyboard controller's second port, and a
+USB mouse through the system's USB driver (hardware.txt, "USB"); both
+work the same way. Many laptop touchpads are PS/2 and should work. A
+wheel is used if the mouse has one (a PS/2 mouse is asked for it when
+it starts, a USB mouse sends it or not; paint is the only user). With no PS/2
 mouse found
 (boot looks for one for well under a second) 'mouse' says "not found",
 no pointer ever shows and everything else works as it always did.

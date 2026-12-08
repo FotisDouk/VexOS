@@ -44,6 +44,7 @@ mod shell;
 mod sync;
 mod task;
 mod theme;
+mod usb;
 mod vbe;
 mod vexwin;
 mod viewer;
@@ -140,6 +141,7 @@ extern "C" fn kernel_main(boot_info: *const BootInfo) -> ! {
 
     pci::scan();
     println!("Disk:         {}", fs::init(info.boot_drive as u8));
+    println!("USB:          {}", usb::init());
 
     rtc::init();
     let clock_ok = clock::load();
