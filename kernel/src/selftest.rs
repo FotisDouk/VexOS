@@ -286,8 +286,7 @@ data: times 16 db 0xFF
 ";
 
 fn programs_concurrent() {
-    if paging::usable_slots() < 2 {
-        println!("  (skipped: RAM for only {} program at a time)", paging::usable_slots());
+    if !program_ram() {
         return;
     }
     // The tasks only report; the checking is done here, in the boot task (a failure in a task it
@@ -323,7 +322,7 @@ fn programs_concurrent() {
     assert!(elapsed < 280, "the two 150 ms programs took {elapsed} ms: they did not run at the same time");
     assert_eq!(cpu::read_cr3() & !0xFFF, paging::kernel_cr3(), "page tables not restored");
     task::reap();
-    assert!(paging::owners().iter().all(Option::is_none), "program memory not given back");
+    assert_eq!(paging::live_spaces(), 0, "program memory not given back");
 }
 
 fn close_busy_program() {
@@ -342,7 +341,7 @@ fn close_busy_program() {
     task::join(slot);
     assert_eq!(*RESULT.lock(), Some(Err(String::from("program stopped (Ctrl-C)"))));
     task::reap();
-    assert_eq!(paging::slot_of_task(slot), None);
+    assert_eq!(paging::memory_of(slot), None);
 }
 
 fn desktop_home() {
@@ -1630,7 +1629,7 @@ fn background_jobs() {
     // A job that waits for a key: `needs input`, listed by `tasks` and `jobs`; `jobs -o` and `fg`
     // (until a key, pushed first) show what it printed; it runs on until it gets its key.
     KEY.store(0, Ordering::Relaxed);
-    let (slot, id) = task::spawn_job("selftest keys", None, || {
+    let (slot, id) = task::spawn_job("selftest keys", || {
         println!("waiting for a key");
         if let Key::Char(c) = input::read_key() {
             KEY.store(c as u64, Ordering::Relaxed);
@@ -1668,7 +1667,7 @@ fn background_jobs() {
     assert!(run("jobs").unwrap().starts_with("no background jobs"), "a reported job leaves the list");
 
     // `fg` follows the output until the job ends.
-    let (_, later) = task::spawn_job("selftest later", None, || {
+    let (_, later) = task::spawn_job("selftest later", || {
         println!("first");
         pit::sleep_ms(100);
         crate::print!("later");
@@ -1678,7 +1677,7 @@ fn background_jobs() {
     assert!(fg.contains("first\n") && fg.ends_with(&alloc::format!("later\n-- task {later} has ended --\n")), "fg: {fg}");
     ended(later);
     // A job whose command fails says so in its output.
-    let (_, id) = task::spawn_job("selftest bad path", None, || job::run("/no/such.vex", &[], "/")).expect("a job");
+    let (_, id) = task::spawn_job("selftest bad path", || job::run("/no/such.vex", &[], "/")).expect("a job");
     ended(id);
     assert!(run(&alloc::format!("jobs -o {id}")).unwrap().starts_with("error: "));
     assert_eq!(
@@ -1692,7 +1691,7 @@ fn background_jobs() {
     // output, and are listed once.
     let mut many = Vec::new();
     for n in 0..6u32 {
-        let (_, id) = task::spawn_job("selftest many", None, move || {
+        let (_, id) = task::spawn_job("selftest many", move || {
             println!("job number {n}");
             if n % 2 == 0 {
                 pit::sleep_ms(300);
@@ -1723,38 +1722,27 @@ fn background_jobs() {
     }
 
     // Programs as jobs: their exit code, a crash; one from /programs with arguments; a script.
-    let (_, id) = task::spawn_job("selftest code", None, || drop(run_asm("mov eax, 3\nret", ""))).expect("a job");
+    let (_, id) = task::spawn_job("selftest code", || drop(run_asm("mov eax, 3\nret", ""))).expect("a job");
     ended(id);
     assert_eq!(reported(), [alloc::format!("[task {id}] selftest code finished (exit code 3)")]);
-    let (_, id) = task::spawn_job("selftest crash", None, || drop(run_asm("ud2", ""))).expect("a job");
+    let (_, id) = task::spawn_job("selftest crash", || drop(run_asm("ud2", ""))).expect("a job");
     ended(id);
     assert_eq!(reported(), [alloc::format!("[task {id}] selftest crash crashed: #UD invalid opcode")]);
-    let free = paging::free_slots();
+    let spaces = paging::live_spaces();
     let id = started(run("hello world &"), "hello");
     ended(id);
     assert_eq!(run(&alloc::format!("jobs -o {id}")), Ok(String::from("Hello from an assembly program!\nYou said: world\n")));
     assert_eq!(reported(), [alloc::format!("[task {id}] hello finished (exit code 0)")]);
-    assert_eq!(paging::free_slots(), free, "its program slot is free again");
+    assert_eq!(paging::live_spaces(), spaces, "its program memory is given back");
     let id = started(run("colors.v &"), "colors.v");
     ended(id);
     assert!(run(&alloc::format!("jobs -o {id}")).unwrap().ends_with("Back to normal. Put commands in /system/startup.v to run them at every boot.\n"));
     assert_eq!(reported(), [alloc::format!("[task {id}] colors.v finished (exit code 0)")]);
 
-    // Clocks until the program slots run out: the next one is refused at once and nothing is
-    // left over; `kill` stops one and frees its slot; `kill -f` ends one at once.
-    let mut clocks = Vec::new();
-    loop {
-        match run("start clock &") {
-            Ok(out) => clocks.push(started(Ok(out), "clock")),
-            Err(e) => {
-                assert!(e.starts_with("no free program memory"), "{e}");
-                break;
-            }
-        }
-        assert!(clocks.len() <= paging::MAX_SLOTS, "more clocks than program slots");
-    }
-    assert_eq!((clocks.len(), paging::free_slots()), (free, 0), "every free slot took a clock");
-    assert_eq!(task::running_jobs(), clocks.len(), "the refused one left no task");
+    // More clocks than the 8 programs that once fit run at once; `kill` stops one and gives its
+    // memory back; `kill -f` ends one at once.
+    let clocks: Vec<u32> = (0..12).map(|_| started(run("start clock &"), "clock")).collect();
+    assert_eq!(task::running_jobs(), clocks.len());
     let first = clocks[0];
     // (a clock prints its line in pieces: ask to stop only after the whole first line is there)
     wait_for("the clock to show its first line", || {
@@ -1762,11 +1750,15 @@ fn background_jobs() {
         console::output_since(first, 0, &mut text).is_some() && text.ends_with(b" times (Ctrl-C stops)
 ")
     });
-    let jobs = run("jobs").expect("jobs");
-    assert_eq!(jobs.lines().filter(|l| l.contains("slot ") && l.ends_with(" clock")).count(), clocks.len(), "jobs: {jobs}");
+    let mut running = || run("jobs").expect("jobs").lines().filter(|l| l.contains(" MiB") && l.ends_with(" clock")).count();
+    let deadline = pit::uptime_ms() + 5000;
+    while running() != clocks.len() {
+        assert!(pit::uptime_ms() < deadline, "the clocks did not all start their program");
+        pit::sleep_ms(20);
+    }
     assert_eq!(run(&alloc::format!("kill {first}")), Ok(alloc::format!("asked task {first} to close\n")));
     ended(first);
-    assert_eq!(paging::free_slots(), 1, "the stopped clock's slot is free");
+    assert_eq!(paging::live_spaces(), spaces + clocks.len() - 1, "the stopped clock's memory is given back");
     assert!(run(&alloc::format!("jobs -o {first}")).unwrap().contains(" shown 1 times"));
     assert_eq!(reported(), [alloc::format!("[task {first}] clock was stopped")]);
     let last = clocks[clocks.len() - 1];
@@ -1778,11 +1770,11 @@ fn background_jobs() {
     }
     wait_for("the clocks to stop", || task::running_jobs() == 0);
     task::reap();
-    assert_eq!(paging::free_slots(), free, "every slot is free again");
+    assert_eq!(paging::live_spaces(), spaces, "every clock's memory is given back");
     assert_eq!(reported().len(), rest.len());
 
     // `jobs -c` forgets what ended, and its output.
-    let (_, id) = task::spawn_job("selftest forgotten", None, || println!("bye")).expect("a job");
+    let (_, id) = task::spawn_job("selftest forgotten", || println!("bye")).expect("a job");
     ended(id);
     assert_eq!(run("jobs -c"), Ok(String::from("forgot 1 job that had ended\n")));
     assert!(run(&alloc::format!("jobs -o {id}")).unwrap_err().contains("no output kept"));
@@ -2003,24 +1995,22 @@ fn heap_large() {
     big[SIZE - 1] = 2;
     assert_eq!(big[0] + big[SIZE - 1], 3);
     drop(big);
-    // The regions: the low one below the program slots, the high one above them (if there is
-    // RAM there), both in the identity-mapped 4 GiB and apart.
+    // The regions: RAM below the program window at its own address, the rest through the RAM
+    // map; none crosses the window's start. A block bigger than all the low RAM comes from above
+    // it and is usable.
+    let base = crate::program::PROGRAM_BASE as usize;
     let stats = heap::stats();
-    let [(low, low_size), (high, high_size)] = stats.regions;
-    assert!(low_size > 0 && (low + low_size) as u64 <= crate::program::PROGRAM_BASE, "low heap region");
-    assert_eq!(stats.size, low_size + high_size);
-    if high_size > 0 {
-        let slots_end = crate::program::PROGRAM_BASE + crate::paging::MAX_SLOTS as u64 * crate::program::PROGRAM_SIZE;
-        assert!(high as u64 >= slots_end && (high + high_size) as u64 <= 1 << 32, "high heap region");
-        // A block bigger than the whole low region comes from the high one, and is usable.
-        let size = low_size + SIZE;
-        if crate::picture::fits(size) {
-            let mut v = alloc::vec![0u8; size];
-            v[size - 1] = 7;
-            let at = v.as_ptr() as usize;
-            assert!(at >= high && at + size <= high + high_size, "the big block is in the high region");
-            assert_eq!(v[size - 1], 7);
-        }
+    let parts: Vec<(usize, usize)> = stats.parts().collect();
+    assert!(!parts.is_empty() && parts[0].0 >= 0x100000, "heap regions: {parts:x?}");
+    assert_eq!(stats.size, parts.iter().map(|p| p.1).sum::<usize>());
+    assert!(parts.iter().all(|&(start, size)| start + size <= base || start >= base), "heap regions: {parts:x?}");
+    let low: usize = parts.iter().filter(|p| p.0 < base).map(|p| p.1).sum();
+    let size = low + SIZE;
+    if crate::picture::fits(size) {
+        let mut v = alloc::vec![0u8; size];
+        v[size - 1] = 7;
+        assert!(paging::virt_to_phys(v.as_ptr() as u64) >= base as u64, "the big block is above the low RAM");
+        assert_eq!(v[size - 1], 7);
     }
 }
 
@@ -2611,12 +2601,12 @@ msg_len equ $ - msg
 buf: resb 64
 ";
 
-/// True if this machine has RAM for programs; otherwise the check is skipped (and says so).
+/// True if programs can run on this machine; otherwise the check is skipped (and says so).
 fn program_ram() -> bool {
-    if paging::usable_slots() > 0 {
+    if paging::window_size() > 0 {
         return true;
     }
-    println!("  (skipped: programs need at least {} MiB of RAM)", program::MIN_RAM_MIB);
+    println!("  (skipped: the memory map leaves no room for programs)");
     false
 }
 
@@ -2624,7 +2614,7 @@ fn programs() {
     if !program_ram() {
         // Running one says why, and nothing is left running.
         let (result, _) = run_asm("ret", "");
-        assert!(result.as_ref().is_err_and(|e| e.contains("too little RAM")), "{result:?}");
+        assert!(result.as_ref().is_err_and(|e| e.contains("programs cannot run here")), "{result:?}");
         assert!(!program::is_running());
         return;
     }
@@ -2639,6 +2629,20 @@ fn programs() {
     let (result, out) = run_asm("mov eax, 14\nint 0x80\nret", "");
     let size = console::cols() | console::rows() << 16;
     assert_eq!((result, out), (Ok(()), alloc::format!("[exit code {size}]\n")));
+    // Memory far from the image and the stack gets a zeroed page when first touched, and the
+    // program's memory goes back to the heap when it ends.
+    let far = (paging::window_end() - program::STACK_SIZE - paging::PAGE).min(program::PROGRAM_BASE + (48 << 20));
+    let source = alloc::format!("mov rbx, {far:#x}\nmov rax, [rbx]\nadd rax, 5\nmov [rbx], rax\nmov rax, [rbx]\nret");
+    let used = heap::stats().used;
+    let ended = run_asm(&source, "");
+    let out = ended.1.clone();
+    drop(ended);
+    assert_eq!(out, "[exit code 5]\n");
+    drop(out);
+    assert_eq!(heap::stats().used, used, "the program's pages were not all given back");
+    // A deep stack: 4 MiB of pushes, past the part mapped before the start.
+    let (result, out) = run_asm("mov ecx, 0x80000\n.a: push rcx\nloop .a\nmov ecx, 0x80000\n.b: pop rax\nloop .b\nmov eax, 9\nret", "");
+    assert_eq!((result, out.as_str()), (Ok(()), "[exit code 9]\n"));
 }
 
 /// A crashing program prints a register dump and returns to the caller; the kernel survives.
@@ -2702,7 +2706,7 @@ fn task_exits() {
     assert_eq!(task::take_exit(id), Some(task::Exit::Killed));
 
     // Programs: the last program's exit code, a crash vector or a stop is what the task ended with.
-    if paging::usable_slots() == 0 {
+    if paging::window_size() == 0 {
         return;
     }
     let slot = task::spawn("selftest code", || drop(run_asm("_start:\n    mov eax, 7\n    ret", ""))).expect("spawn");
@@ -2736,14 +2740,18 @@ fn task_limit() {
         }) {
             Ok(slot) => slots.push(slot),
             Err(e) => {
-                assert_eq!(e, "no free task slot");
+                // Every slot is taken, or (with little RAM) the memory for one more ran out.
+                if e == task::NO_SLOT {
+                    // Every slot but the boot and idle tasks', minus any other task still alive.
+                    let others = task::list().len() - 1 - slots.len();
+                    assert_eq!(slots.len() + others, task::MAX_TASKS - 2, "spawned {} tasks", slots.len());
+                } else {
+                    assert_eq!(e, "not enough memory for a new task");
+                }
                 break;
             }
         }
     }
-    // Every slot but the boot and idle tasks', minus any other task still alive.
-    let others = task::list().len() - 1 - slots.len();
-    assert_eq!(slots.len() + others, task::MAX_TASKS - 2, "spawned {} tasks", slots.len());
     assert!(slots.len() >= 60, "only {} tasks fit", slots.len());
     RELEASE.store(true, Ordering::Relaxed);
     for &slot in &slots {

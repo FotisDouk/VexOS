@@ -17,6 +17,9 @@ pub const TSS: u16 = 0x28;
 pub const IST_DOUBLE_FAULT: u8 = 1;
 pub const IST_NMI: u8 = 2;
 pub const IST_MACHINE_CHECK: u8 = 3;
+/// Page faults get a stack of their own: a program's stack may grow into a page that is not
+/// mapped yet, and the fault could not be pushed there.
+pub const IST_PAGE_FAULT: u8 = 4;
 
 const IST_STACK_SIZE: usize = 16 * 1024;
 
@@ -39,6 +42,7 @@ struct Stack([u8; IST_STACK_SIZE]);
 static mut DOUBLE_FAULT_STACK: Stack = Stack([0; IST_STACK_SIZE]);
 static mut NMI_STACK: Stack = Stack([0; IST_STACK_SIZE]);
 static mut MACHINE_CHECK_STACK: Stack = Stack([0; IST_STACK_SIZE]);
+static mut PAGE_FAULT_STACK: [Stack; 2] = [const { Stack([0; IST_STACK_SIZE]) }; 2];
 
 static mut TSS_SEGMENT: TaskStateSegment = TaskStateSegment {
     _reserved0: 0,
@@ -70,6 +74,8 @@ pub fn init() {
         ist[IST_DOUBLE_FAULT as usize - 1] = stack_top(&raw const DOUBLE_FAULT_STACK);
         ist[IST_NMI as usize - 1] = stack_top(&raw const NMI_STACK);
         ist[IST_MACHINE_CHECK as usize - 1] = stack_top(&raw const MACHINE_CHECK_STACK);
+        // Both halves, as one 32 KiB stack: a crash report and a panic run on it.
+        ist[IST_PAGE_FAULT as usize - 1] = stack_top((&raw const PAGE_FAULT_STACK[1]).cast());
         (&raw mut TSS_SEGMENT).write(TaskStateSegment {
             _reserved0: 0,
             rsp: [0; 3],

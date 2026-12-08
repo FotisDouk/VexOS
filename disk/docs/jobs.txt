@@ -23,10 +23,8 @@ desktop.txt) a line ending in '&' starts a job the same way, from the
 * Only programs (.vex, .asm) and scripts (.v) run as jobs. 'ls &' says
   "ls is a command: only programs (.vex, .asm) and scripts (.v) run in
   the background".
-* A program job takes one of the 8 program slots (programs.txt) as soon as
-  it starts; when all 8 are taken, the next one says "no free program
-  memory: 8 programs are already running" and nothing starts. Jobs,
-  windows and terminals together can be 62 tasks; one more says "no free
+* A program job gets memory of its own (programs.txt) as it runs. Jobs,
+  windows and terminals together can be 254 tasks; one more says "no free
   task slot".
 
 What a job does
@@ -72,13 +70,14 @@ Commands
 'jobs' prints the running jobs first, then the ended ones, each job once,
 for example:
       ID  STATE        RUN TIME  MEMORY  NAME
-       5  waiting          0:00  slot 1  clock
-       6  needs input      0:00  slot 2  guess
+       5  waiting          0:00  2 MiB   clock
+       6  needs input      0:00  2 MiB   guess
        4  done             0:00  -       hello
-RUN TIME is the processor time it used (minutes:seconds). MEMORY is its
-program slot. STATE is ready or waiting (as in 'tasks'), needs input, or
-for a job that has ended: done, exit code N, crashed, stopped, killed or
-failed. The output of the 8 jobs that ended last is kept for 'jobs -o'.
+RUN TIME is the processor time it used (minutes:seconds). MEMORY is the
+memory its program uses. STATE is ready or waiting (as in 'tasks'),
+needs input, or for a job that has ended: done, exit code N, crashed,
+stopped, killed or failed. The output of the 8 jobs that ended last is
+kept for 'jobs -o'.
 With no jobs it says "no background jobs (a trailing & starts one, e.g.
 'clock &')".
 

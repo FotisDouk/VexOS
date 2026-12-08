@@ -554,7 +554,7 @@ pub fn controls() {
         }
         assert_eq!(ui.toasts.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["t2", "t3", "t4"], "three at most");
         ui.toasts.clear();
-        let (_, id) = crate::task::spawn_job("selftest toast", None, || crate::println!("bye")).expect("a job");
+        let (_, id) = crate::task::spawn_job("selftest toast", || crate::println!("bye")).expect("a job");
         crate::selftest::wait_for("the job to end", || crate::task::slot_of(id).is_none());
         ui.tick(&mut desk);
         assert_eq!(ui.toasts.len(), 1);
@@ -1135,7 +1135,7 @@ mod live {
         task::reap();
         let boot = task::id_of(task::BOOT);
         drop(task::take_finished(boot));
-        let (slot, id) = task::spawn_job("selftest echo", None, || {
+        let (slot, id) = task::spawn_job("selftest echo", || {
             crate::println!("echo ready");
             loop {
                 match input::read_key() {

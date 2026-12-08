@@ -6,7 +6,10 @@ in, out and sector (commands/system.txt), and from programs.
 
 Memory map
 ----------
-Addresses are physical; the first 4 GiB are mapped one-to-one.
+Addresses are physical; the first 4 GiB are mapped one-to-one, except
+the program window (below), which each program sees as its own memory.
+All RAM, above 4 GiB too, is also mapped at 0x8000000000 + its address
+(the "RAM map"); the kernel heap uses RAM from 64 MiB up through it.
   0x00000-0x003ff   real-mode interrupt table (used for BIOS calls)
   0x00400-0x004ff   BIOS data area
   0x01000           boot information (from stage 2; 'peek -q 0x1000')
@@ -23,26 +26,28 @@ Addresses are physical; the first 4 GiB are mapped one-to-one.
   0xa0000-0xfffff   video memory and BIOS ROM; 0xb8000 = the text screen
                     (in VGA text mode)
   0x100000          the kernel (code, data, then its 64 KiB stack; the
-                    data includes the page tables of program slots 1-7)
-  after the kernel  the kernel heap, up to 0x4000000 (see 'mem'); the
-                    stacks of tasks (64 KiB each) are taken from it
-  0x4000000         program slot 0: 16 MiB, up to 0x5000000
-  0x5000000         program slots 1-7, 16 MiB each, up to 0xc000000
-                    (programs.txt); a slot is used only if it is RAM
-  0xc000000         more kernel heap: the largest usable RAM above the
-                    program slots and below 4 GiB
-'mem' shows which ranges are usable RAM on this machine.
+                    data includes the top page tables of programs)
+  after the kernel  the kernel heap: all RAM up to 0x4000000 (see
+                    'mem'); the stacks of tasks (64 KiB each) come from
+                    the heap
+  0x4000000         the program window: each running program's own
+                    memory, up to the first address that is not RAM
+                    (programs.txt). The RAM behind it belongs to the
+                    heap, through the RAM map: here 'peek' and 'poke'
+                    reach that RAM
+  above             the rest of the RAM below 4 GiB and above it: heap,
+                    through the RAM map
+'mem' shows which ranges are usable RAM on this machine, the heap's
+pieces and the program window.
 
-How much RAM is needed: the system boots with 16 MiB (the heap takes
-what there is below 64 MiB, about 60 MiB). Programs (.vex, .asm) need
-at least 80 MiB, because slot 0 lies at 64-80 MiB; with less, running
-one says "this machine has too little RAM to run programs", and
-everything else still works. Each 16 MiB more lets one more program run
-at the same time (8 at most, from 192 MiB). Large pictures need heap: a
-picture takes 4 bytes per pixel while it is open (a 4096x4096 one 64
-MiB), and opening or saving one briefly needs its file's size again.
-Only RAM above 192 MiB gives that much heap, so the largest pictures
-need about 384 MiB of RAM; one that does not fit is refused with "not
+How much RAM is needed: the system boots and runs programs with 32 MiB
+(the window is then 16 MiB of addresses with no RAM behind them, and a
+program's pages come from the heap). Every piece of RAM goes to the
+heap, and a program only takes the pages it touches (at least 1 MiB
+for its stack), so the RAM decides how many programs can run at once
+and how big they can be. A picture takes 4 bytes per pixel while it is
+open (a 4096x4096 one 64 MiB), and opening or saving one briefly needs
+its file's size again; one that does not fit is refused with "not
 enough memory".
 
 The screen

@@ -119,4 +119,4 @@ From the shell (not vasm itself)
   the output must be a .vex file         -o / second name must be .vex
   not a .vex executable (bad header)     running a file that is not one
   corrupt .vex executable (...)          see vex.txt
-  program too large (15 MiB at most)
+  program too large (N MiB at most on this machine)

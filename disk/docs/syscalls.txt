@@ -12,8 +12,10 @@ Every register except rax keeps its value, and so do the flags. Calls run
 with interrupts on or off as the program had them. An unknown call
 number returns -1.
 
-Addresses passed to the system must lie below 4 GiB, and a buffer may be
-at most 16 MiB long; otherwise the call returns -1 and does nothing.
+Addresses passed to the system must lie below 4 GiB; otherwise the call
+returns -1 and does nothing. The part of a buffer in the program's own
+memory gets its pages first (programs.txt); if the RAM for them runs out,
+the call returns -1 too.
 Lengths are in bytes. Strings are NOT zero-terminated: you always pass an
 address and a length.
 

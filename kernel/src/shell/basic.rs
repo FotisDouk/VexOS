@@ -111,6 +111,11 @@ pub(super) fn cmd_mem(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult
         stats.free() / 1024,
         stats.size / 1024
     )?;
+    let end = crate::paging::window_end();
+    let base = crate::program::PROGRAM_BASE;
+    if end > base {
+        writeln!(out, "Program window: {base:#x} - {end:#x} ({} MiB per program)", (end - base) >> 20)?;
+    }
     let Some(info) = boot_info::get() else { return Ok(()) };
     let mut usable = 0;
     if !a.has('s') {

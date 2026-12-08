@@ -455,7 +455,7 @@ the newest); Ctrl-U clears the line; Tab moves between the line, OK and
 Cancel. Esc, Cancel, the X button, a click outside the box, or Alt+R again
 close it. A trailing '&' starts the program or script as a background job
 instead, with no window ('clock &', jobs.txt); errors show under the line
-in the same way ("no free program memory: ...").
+in the same way ("no free task slot").
 
 The Task Manager
 ----------------
@@ -466,10 +466,10 @@ again about once a second:
   RAM 41 of 512 MiB free   up 0:02:14   7 tasks (2 background)
    ID  Name          Kind        State        Desk  CPU  Memory  Run time
     0  desktop       window      waiting      -      0%       -   0:00:12
-    2  clock         background  waiting      -      1%  16 MiB   0:02:14
+    2  clock         background  waiting      -      1%   2 MiB   0:02:14
    Enter show  Del end task  F force end  R refresh
-The first line is the kernel's memory (the heap, as 'mem' shows it: the
-program slots are not in it), the time since the computer started, and
+The first line is the kernel's memory (the heap, as 'mem' shows it;
+programs take their memory from it), the time since the computer started, and
 how many tasks there are. The columns are the task's number, its name,
 whether it is a window or a background job, its state (running, ready,
 waiting, needs input: as 'tasks' shows), the desktop its window is on, the
@@ -531,13 +531,11 @@ do, so it reacts at once even while programs keep the processor busy. Try
 'clock' (/programs/clock.asm, it shows the time every second) in a
 terminal, and switch away. A task that waits for a key or sleeps uses no
 time. Only the window with the keyboard gets the keys you type.
-Each running program has 16 MiB of memory of its own at 0x4000000 (a
-"program slot", see programs.txt), so up to 8 programs can run at once if
-the machine has RAM up to 192 MiB; with less RAM, fewer. When none is free,
-starting one more fails with "no free program memory". At most 62 tasks can
-be open ("no free task slot"), background jobs included; each needs 64 KiB
-of memory, and when there is not enough, starting one fails with "not
-enough memory for a new task".
+Each running program has memory of its own at 0x4000000 (see
+programs.txt) and takes only the RAM it touches, so many programs can run
+at once. At most 254 tasks can be open ("no free task slot"), background
+jobs included; each needs 64 KiB of memory, and when there is not enough,
+starting one fails with "not enough memory for a new task".
 
 Closing tasks
 -------------

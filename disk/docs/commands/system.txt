@@ -17,7 +17,9 @@ the line shows little-endian values instead (the way the CPU reads them).
   -d  --dwords      32-bit values
   -q  --qwords      64-bit values
 Only the first 4 GiB of addresses can be used (that is all that is
-mapped; anything above would crash the system, so peek refuses).
+mapped; anything above would crash the system, so peek refuses). In the
+program window (programs.txt) peek and poke reach the RAM there, which
+belongs to the kernel heap; where the window has no RAM they refuse.
 Reading some device memory has side effects; ordinary RAM is safe.
 Examples:
   peek 0xb8000 160        the first screen row: characters and colors
@@ -101,9 +103,11 @@ The mouse is used on the desktop and in paint only: mouse.txt.
 mem                                               memory information
 -------------------------------------------------------------------
   mem [-s]
-Shows the kernel heap (where the system keeps data such as open files)
-and the memory map the BIOS reported at boot: each region's start, end
-and kind (usable, reserved, ACPI, ...), then the total usable RAM.
+Shows the kernel heap (where the system keeps data such as open files,
+and programs get their memory) with each piece of RAM it uses, the
+program window (programs.txt), and the memory map the BIOS reported at
+boot: each region's start, end and kind (usable, reserved, ACPI, ...),
+then the total usable RAM.
   -s  --summary     only the heap and the usable RAM, not the map
 
 cpuinfo                                              the processor

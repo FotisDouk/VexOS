@@ -28,6 +28,8 @@ const VEC_STACK_FAULT: u64 = 12;
 const VEC_GENERAL_PROTECTION: u64 = 13;
 const VEC_PAGE_FAULT: u64 = 14;
 const VEC_MACHINE_CHECK: u64 = 18;
+/// Not a CPU vector: a program's page fault that found no free memory.
+pub const VEC_OUT_OF_MEMORY: u64 = 0x100;
 
 const EXCEPTION_NAMES: [&str; EXCEPTION_COUNT] = [
     "#DE divide error",
@@ -248,6 +250,7 @@ pub fn init() {
                 VEC_DOUBLE_FAULT => gdt::IST_DOUBLE_FAULT,
                 VEC_NMI => gdt::IST_NMI,
                 VEC_MACHINE_CHECK => gdt::IST_MACHINE_CHECK,
+                VEC_PAGE_FAULT => gdt::IST_PAGE_FAULT,
                 _ => 0,
             };
             let type_attr = if vector as u64 == VEC_BREAKPOINT {
@@ -350,6 +353,19 @@ extern "C" fn interrupt_dispatch(frame: &mut InterruptFrame) -> task::Switch {
         return stay;
     }
 
+    // A program's window gets its pages when they are first touched.
+    if frame.vector == VEC_PAGE_FAULT {
+        match crate::paging::handle_fault(cpu::read_cr2(), frame.error_code) {
+            crate::paging::Fault::Mapped => return stay,
+            crate::paging::Fault::OutOfMemory if program::is_running() => {
+                frame.vector = VEC_OUT_OF_MEMORY;
+                program::abort_crashed(frame);
+                return stay;
+            }
+            _ => {}
+        }
+    }
+
     if EXPECT_VECTOR.load(Ordering::Acquire) == frame.vector {
         let resume = EXPECT_RESUME.swap(0, Ordering::Relaxed);
         if resume != 0 {
@@ -398,6 +414,9 @@ fn fatal_exception(frame: &InterruptFrame) -> ! {
 }
 
 pub fn exception_name(vector: u64) -> &'static str {
+    if vector == VEC_OUT_OF_MEMORY {
+        return "out of memory";
+    }
     EXCEPTION_NAMES.get(vector as usize).copied().unwrap_or("unknown")
 }
 

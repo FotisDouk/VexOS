@@ -25,11 +25,11 @@ Loading checks, with the error you get if one fails:
         corrupt .vex executable (image size does not match the header)
   * the entry offset is inside the image
         corrupt .vex executable (entry point outside the image)
-  * image + zero-fill + 1 MiB of stack fit in 16 MiB
-        program too large (15 MiB at most)
+  * image + zero-fill + 1 MiB of stack fit in the program window
+        program too large (N MiB at most on this machine)
 
-Then the 16 MiB program region is zeroed, the image copied to 0x4000000,
-and execution starts at 0x4000000 + entry (see ../programs.txt).
+Then the program gets memory of its own (zeros), the image is copied to
+0x4000000, and execution starts at 0x4000000 + entry (see ../programs.txt).
 
 Because the format is this simple, you can make or patch executables by
 hand with the hex editor: 'edit /programs/hello.vex'. Change a byte of

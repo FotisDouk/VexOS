@@ -822,7 +822,7 @@ pub fn task_manager() {
     // endable; a job that ended is gone from the next table
     let mut sampler = Sampler::default();
     let (id, slot) = {
-        let (slot, id) = crate::task::spawn_job("selftest listed", None, || crate::pit::sleep_ms(300)).expect("a job");
+        let (slot, id) = crate::task::spawn_job("selftest listed", || crate::pit::sleep_ms(300)).expect("a job");
         (id, slot)
     };
     let (rows, sum) = taskmgr::sample(&mut sampler);

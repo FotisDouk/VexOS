@@ -11,48 +11,53 @@ run one:
 
 Where a program lives in memory
 -------------------------------
-Every program gets the same 16 MiB of memory:
+Every program gets its own memory, from 0x4000000 up to the end of the
+"program window":
   0x4000000             the first byte of the program (PROGRAM_BASE);
                         vasm assembles every program for this address
-  0x4000000 + size      after the code and data: zeroed memory
-  0x5000000             the top of the stack (the stack grows down)
-Before each run the whole 16 MiB is filled with zeros and the program is
-copied to 0x4000000. So all memory you did not put something in reads as
-0, including space reserved with resb. The code, data and zeroed space
-together may be at most 15 MiB; the last 1 MiB at least is for the
-stack.
+  0x4000000 + size      after the code and data: zeroed memory, as much
+                        as you like up to the stack
+  window end - 1 MiB    the stack (1 MiB, more if you use more)
+  window end            the top of the stack (the stack grows down); rsi
+                        and rsp at the start tell you where it is
+The window covers the RAM from 0x4000000 up to the first address that is
+not RAM, below 4 GiB, and is at least 16 MiB (0x5000000): about 450 MiB
+with 512 MiB of RAM, nearly 3 GiB with 4 GiB or more. 'mem' shows it.
 
-Several programs can run at the same time (on the desktop, each in a
-task of its own: desktop.txt). They are all assembled for 0x4000000, so
-each gets a block of RAM of its own, a "program slot", that it sees at
-0x4000000-0x4ffffff:
-  slot 0      the RAM at 0x4000000 itself
-  slot 1      the RAM at 0x5000000
-  slot 2      the RAM at 0x6000000, and so on up to slot 7 (0xb000000)
-The CPU's page tables do this: each slot has its own copy of them, in
-which only those 16 MiB differ. Everything else, including every slot at
-its own address, looks the same to all programs. The shell outside the
-desktop always uses slot 0; 'tasks' shows which slot a program has. A
-slot must be ordinary RAM. When no slot is free, run fails with "no free
-program memory"; on a machine with no RAM at 0x4000000 at all, with
-"programs need RAM at 0x4000000-0x5000000".
+Memory is given to a program a 4 KiB page at a time, the first time the
+program (or a system call for it) touches that page, so a program only
+uses the RAM it really touches, and every page starts as zeros. So all
+memory you did not put something in reads as 0, including space
+reserved with resb. The code, data and zeroed space together may be the
+whole window but 1 MiB. If the RAM runs out while a program touches a
+new page, the program ends with "program crashed: out of memory"; a
+system call whose buffer cannot get its pages returns -1.
+
+Any number of programs can run at the same time (on the desktop, each
+in a task of its own: desktop.txt), as long as there is RAM for the
+pages they touch. They are all assembled for 0x4000000, and each sees
+its own memory there: the CPU's page tables do this, and every program
+has its own. Everything else looks the same to all programs. 'tasks'
+shows how much memory a running program uses. If the memory map leaves
+no room at 0x4000000 at all, run fails with "programs cannot run
+here".
 
 The state at the start
 ----------------------
 Execution starts at the label _start (or start if there is no _start,
 or else at the first byte). At that moment:
-  rsp      0x4fffff8: the stack holds the return address, so 'ret' ends
-           the program (as after a normal 'call': rsp+8 is a multiple
-           of 16)
+  rsp      the window end - 8: the stack holds the return address, so
+           'ret' ends the program (as after a normal 'call': rsp+8 is
+           a multiple of 16)
   rbp      0
   rdi      the address of the entry point
-  rsi      0x5000000 (the stack top)
+  rsi      the window end (the stack top)
   others   leftovers from the system: do not rely on them
   flags    interrupts on, direction flag clear
 The program runs in ring 0 with full privileges: it may use in/out,
 cli/sti, hlt, change control registers, read and write any memory below
-4 GiB (the identity-mapped part; 0x4000000-0x4ffffff is its own slot),
-and call the system with int 0x80.
+4 GiB (the identity-mapped part; 0x4000000 to the window end is its
+own), and call the system with int 0x80.
 
 Sharing the processor
 ---------------------

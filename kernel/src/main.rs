@@ -96,6 +96,7 @@ extern "C" fn kernel_main(boot_info: *const BootInfo) -> ! {
     heap::init(info);
     console::init_heap();
     paging::init();
+    heap::add_ram(info);
     task::init();
 
     pic::init();

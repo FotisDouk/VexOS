@@ -77,22 +77,14 @@ impl Shell {
             }
             None => return Err(CmdError::Message(alloc::format!("no such program: {name}"))),
         };
-        let program = match FileType::from_name(&path) {
-            FileType::Exe | FileType::Asm => Some(paging::reserve().ok_or_else(program::no_slot_error)?),
-            _ => None,
-        };
+        if matches!(FileType::from_name(&path), FileType::Exe | FileType::Asm) && paging::window_size() == 0 {
+            return Err(program::no_window_error());
+        }
         let title = String::from(name.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(name));
         let args: Vec<String> = args.iter().map(|&a| String::from(a)).collect();
         let cwd = self.cwd.clone();
-        match task::spawn_job(&title, program, move || job::run(&path, &args, &cwd)) {
-            Ok((_, id)) => Ok((id, title)),
-            Err(e) => {
-                if let Some(slot) = program {
-                    paging::free(slot);
-                }
-                Err(e.into())
-            }
-        }
+        let (_, id) = task::spawn_job(&title, move || job::run(&path, &args, &cwd))?;
+        Ok((id, title))
     }
 }
 
@@ -108,11 +100,21 @@ fn state_of(t: &task::Info) -> &'static str {
     }
 }
 
-/// The MEMORY column: the program slot of a task that runs a program.
+/// The MEMORY column: the memory a task's program has touched, if it runs one.
 fn memory_of(slot: usize) -> String {
-    match paging::slot_of_task(slot) {
-        Some(slot) => alloc::format!("slot {slot}"),
+    match paging::memory_of(slot) {
+        Some(bytes) => size_text(bytes),
         None => String::from("-"),
+    }
+}
+
+/// A size in KiB, MiB or GiB (rounded up), at most 7 characters for a column.
+pub fn size_text(bytes: u64) -> String {
+    let up = |b: u64, shift: u32| (b + (1 << shift) - 1) >> shift;
+    match bytes {
+        b if up(b, 20) >= 1000 => alloc::format!("{} GiB", up(b, 30)),
+        b if up(b, 10) >= 1000 => alloc::format!("{} MiB", up(b, 20)),
+        b => alloc::format!("{} KiB", up(b, 10)),
     }
 }
 
@@ -133,7 +135,7 @@ pub(super) fn cmd_tasks(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResu
         let job = if t.kind == task::Kind::Job { " &" } else { "" };
         writeln!(out, "  {mark}{:>3}  {state:<12} {memory:<7} {desk:<5} {}{job}", t.id, t.name)?;
     }
-    writeln!(out, "(* = in front; MEMORY = the program slot of a running program)")?;
+    writeln!(out, "(* = in front; MEMORY = the memory a running program uses)")?;
     writeln!(out, "(DESK = the number of the desktop its window is on)")?;
     writeln!(out, "(a name ending in & is a background job: see 'jobs')")?;
     Ok(())

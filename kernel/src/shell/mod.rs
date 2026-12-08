@@ -9,6 +9,7 @@ mod files;
 mod looks;
 mod system;
 mod tasks;
+pub use tasks::size_text;
 
 use crate::console::Stdout;
 use crate::fs::{self, FsError};

@@ -5,7 +5,7 @@
 //!  RAM 41 of 512 MiB free   up 0:02:14   7 tasks (2 background)     <- row 0: summary
 //!   ID  Name          Kind        State        Desk  CPU  Memory  Run time   <- row 1: header
 //!    1  Terminal      window      running      1      0%       -   0:00:12
-//!    2  clock         background  waiting      -      1%  16 MiB   0:02:14
+//!    2  clock         background  waiting      -      1%   1 MiB   0:02:14
 //!  Enter show  Del end task  F force end  R refresh                   <- last row: hints, or a question
 //! ```
 //!
@@ -50,7 +50,7 @@ pub struct Row {
     pub desk: Option<usize>,
     /// The share of the timer ticks it ran in the last second, in percent.
     pub cpu: u32,
-    /// `16 MiB` for a task with a program slot, else `-`.
+    /// The memory its program uses (`1 MiB`) for a task that runs one, else `-`.
     pub memory: String,
     pub ticks: u64,
     /// Cannot be ended here: the boot task (the desktop's own) and this window.
@@ -461,7 +461,7 @@ pub fn sample(sampler: &mut Sampler) -> (Vec<Row>, Summary) {
             state: String::from(state_text(&t)),
             desk: crate::wm::desktop_of(t.slot),
             cpu,
-            memory: if paging::slot_of_task(t.slot).is_some() { String::from("16 MiB") } else { String::from("-") },
+            memory: paging::memory_of(t.slot).map_or_else(|| String::from("-"), crate::shell::size_text),
             ticks: t.ticks,
             protected: t.slot == task::BOOT || t.slot == me,
         });

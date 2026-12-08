@@ -1,11 +1,10 @@
-//! Kernel heap: a first-fit free-list allocator over up to two physical memory regions.
+//! Kernel heap: a first-fit free-list allocator over every usable piece of RAM.
 //!
-//! * The low region: the first usable memory above the kernel image, up to the program slots at
-//!   64 MiB (about 60 MiB on most machines). Every machine that boots has it.
-//! * The high region: the largest usable memory above the last program slot (from 192 MiB) and
-//!   below the 4 GiB that is identity-mapped. Only machines with more than 192 MiB of RAM have
-//!   it; it is what makes large pictures possible. It is identity-mapped in every address space
-//!   (the program slots only remap 64-192 MiB), and nothing else uses that memory.
+//! * RAM below the program window (64 MiB) is used at its own address, as stage2 maps it. `init`
+//!   adds it, before anything else needs the heap.
+//! * All RAM from 64 MiB up, above 4 GiB too, is used through the RAM map (`paging::RAM_MAP` +
+//!   the physical address), which every address space has and no program window hides. `add_ram`
+//!   adds it once `paging::init` has made the map.
 //!
 //! The free list is sorted by address and adjacent free blocks are merged on free. Every block
 //! address and size is a multiple of `BLOCK_ALIGN`, so splitting a block never leaves a fragment
@@ -24,11 +23,10 @@ use core::ptr;
 
 const BLOCK_ALIGN: usize = 16;
 const PAGE: u64 = 4096;
-const MIN_HEAP_SIZE: u64 = 1024 * 1024;
-/// The high region starts above every program slot, used or not.
-const HIGH_START: u64 = crate::program::PROGRAM_BASE + crate::paging::MAX_SLOTS as u64 * crate::program::PROGRAM_SIZE;
-/// Stage2 identity-maps only the first 4 GiB.
-const MAPPED_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+/// Smaller pieces of RAM are not worth a region.
+const MIN_REGION: u64 = 64 * 1024;
+/// Regions the heap keeps track of (for `mem`); more pieces of RAM than this are left out.
+pub const MAX_REGIONS: usize = 32;
 /// BootInfo, the memory map, page tables and the bounce buffer live below 1 MiB.
 const LOW_MEMORY_END: u64 = 0x100000;
 
@@ -42,8 +40,8 @@ const _: () = assert!(size_of::<FreeBlock>() <= BLOCK_ALIGN);
 struct Heap {
     /// Dummy list head with size 0; `head.next` is the lowest free block.
     head: FreeBlock,
-    /// (start, size) of the low and the high region; a missing high region has size 0.
-    regions: [(usize, usize); 2],
+    /// (start, size) of each region, as the heap addresses it; unused ones have size 0.
+    regions: [(usize, usize); MAX_REGIONS],
     used: usize,
 }
 
@@ -52,9 +50,9 @@ unsafe impl Send for Heap {}
 
 #[derive(Clone, Copy)]
 pub struct Stats {
-    /// (start, size) of each region; the second has size 0 if there is no high region.
-    pub regions: [(usize, usize); 2],
-    /// Both regions together.
+    /// (physical start, size) of each region, lowest first; unused ones have size 0.
+    pub regions: [(usize, usize); MAX_REGIONS],
+    /// All regions together.
     pub size: usize,
     pub used: usize,
 }
@@ -72,7 +70,7 @@ impl Stats {
 
 impl Heap {
     const fn empty() -> Self {
-        Self { head: FreeBlock { size: 0, next: ptr::null_mut() }, regions: [(0, 0); 2], used: 0 }
+        Self { head: FreeBlock { size: 0, next: ptr::null_mut() }, regions: [(0, 0); MAX_REGIONS], used: 0 }
     }
 
     /// Normalized size and alignment of an allocation.
@@ -106,6 +104,15 @@ impl Heap {
                 (*prev).next = (*block).next;
             }
         }
+    }
+
+    /// Adds a region of free memory at heap address `start`. False if there is no room to
+    /// record it.
+    unsafe fn add(&mut self, start: usize, size: usize) -> bool {
+        let Some(slot) = self.regions.iter_mut().find(|r| r.1 == 0) else { return false };
+        *slot = (start, size);
+        unsafe { self.insert(start, size) };
+        true
     }
 
     unsafe fn alloc(&mut self, layout: Layout) -> *mut u8 {
@@ -160,51 +167,45 @@ extern "C" {
     static __kernel_end: u8;
 }
 
-/// Puts the heap in the first usable memory region above the kernel image (up to the program
-/// slots), plus the largest usable region above the program slots and below the 4 GiB that is
-/// identity-mapped. Panics if there is no low region.
+/// The usable RAM in `[floor, ceiling)`, in whole pages, piece by piece.
+fn pieces(info: &BootInfo, floor: u64, ceiling: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+    info.memory_map().iter().filter(|r| r.is_usable()).filter_map(move |r| {
+        let start = r.base.max(floor).next_multiple_of(PAGE);
+        let end = r.base.saturating_add(r.length).min(ceiling) / PAGE * PAGE;
+        (end >= start + MIN_REGION).then_some((start, end))
+    })
+}
+
+/// Gives the heap the usable RAM between the kernel image and the program window, at its own
+/// addresses. Panics if there is none.
 pub fn init(info: &BootInfo) {
     let kernel_end = (&raw const __kernel_end as u64).next_multiple_of(PAGE);
     let floor = kernel_end.max(LOW_MEMORY_END);
-
-    let region = info
-        .memory_map()
-        .iter()
-        .filter(|r| r.is_usable())
-        .filter_map(|r| {
-            let start = r.base.max(floor).next_multiple_of(PAGE);
-            // Stop below the program region, which `program` uses.
-            let end = (r.base.saturating_add(r.length)).min(MAPPED_LIMIT).min(crate::program::PROGRAM_BASE) / PAGE * PAGE;
-            (end >= start + MIN_HEAP_SIZE).then_some((start, end))
-        })
-        .min_by_key(|&(start, _)| start);
-    let (start, end) = region.expect("no usable memory region for the kernel heap");
-    let size = end - start;
-
-    let high = info
-        .memory_map()
-        .iter()
-        .filter(|r| r.is_usable())
-        .filter_map(|r| {
-            let start = r.base.max(HIGH_START).next_multiple_of(PAGE);
-            let end = r.base.saturating_add(r.length).min(MAPPED_LIMIT) / PAGE * PAGE;
-            (end >= start + MIN_HEAP_SIZE).then_some((start, end - start))
-        })
-        .max_by_key(|&(_, size)| size);
-
     let mut heap = ALLOCATOR.0.lock();
     assert!(heap.regions[0].1 == 0, "heap initialized twice");
-    heap.regions[0] = (start as usize, size as usize);
-    unsafe { heap.insert(start as usize, size as usize) };
-    if let Some((high_start, high_size)) = high {
-        heap.regions[1] = (high_start as usize, high_size as usize);
-        unsafe { heap.insert(high_start as usize, high_size as usize) };
+    for (start, end) in pieces(info, floor, crate::program::PROGRAM_BASE) {
+        unsafe { heap.add(start as usize, (end - start) as usize) };
+    }
+    assert!(heap.regions[0].1 > 0, "no usable memory region for the kernel heap");
+}
+
+/// Gives the heap all usable RAM from the program window up, through the RAM map. After
+/// `paging::init`.
+pub fn add_ram(info: &BootInfo) {
+    let ceiling = crate::paging::ram_mapped();
+    for (start, end) in pieces(info, crate::program::PROGRAM_BASE, ceiling) {
+        let mut heap = ALLOCATOR.0.lock();
+        if !unsafe { heap.add((crate::paging::RAM_MAP + start) as usize, (end - start) as usize) } {
+            break;
+        }
     }
 }
 
 pub fn stats() -> Stats {
     let heap = ALLOCATOR.0.lock();
-    Stats { regions: heap.regions, size: heap.regions[0].1 + heap.regions[1].1, used: heap.used }
+    let mut regions = heap.regions.map(|(start, size)| (crate::paging::virt_to_phys(start as u64) as usize, size));
+    regions.sort_unstable_by_key(|&(start, size)| (size == 0, start));
+    Stats { regions, size: heap.regions.iter().map(|r| r.1).sum(), used: heap.used }
 }
 
 /// The largest free block, in bytes: the most one allocation can get. Large allocations whose

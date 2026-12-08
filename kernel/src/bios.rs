@@ -97,6 +97,8 @@ pub fn call(vector: u8, regs: Regs) -> Regs {
         let trampoline: extern "sysv64" fn() = core::mem::transmute(BIOSCALL_ADDR);
         // Keys pressed during the call go to the BIOS; it keeps the modifier keys' state for us.
         let keys = crate::keyboard::bios_enter();
+        // The trampoline keeps CR3 in 32 bits: every PML4 is below 4 GiB (`paging`). A program's
+        // system call runs on the program's stack, so its tables must stay loaded.
         trampoline();
         // Before the bytes `poll_pending` reads, which came after the ones the BIOS took.
         crate::keyboard::bios_leave(keys);

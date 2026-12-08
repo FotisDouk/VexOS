@@ -5,9 +5,9 @@
 //! with system call 0. If it faults, or the user presses Ctrl-C, the interrupt handler sends
 //! the CPU to `program_return`, which restores the kernel stack saved at entry.
 //!
-//! Several programs can run at once, one per task: each gets a 16 MiB block of RAM of its own
-//! that it sees at `PROGRAM_BASE` (see `paging.rs`). All state of a running program is kept per
-//! task, indexed by the task's slot.
+//! Any number of programs can run at once, one per task: each has its own memory from
+//! `PROGRAM_BASE` to `paging::window_end()`, which gets RAM page by page as the program touches it
+//! (see `paging.rs`). All state of a running program is kept per task, indexed by the task's slot.
 //!
 //! System calls: `int 0x80` with the number in rax, arguments in rdi, rsi, rdx, r10, r8, r9 (see
 //! `syscall_args`); the result comes back in rax (negative = error). See `syscall` for the list.
@@ -25,11 +25,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use kfs::FileType;
 
 pub const PROGRAM_BASE: u64 = vasm::PROGRAM_BASE;
-pub const PROGRAM_SIZE: u64 = 16 * 1024 * 1024;
-/// The least RAM that can run programs: slot 0 must exist (64 MiB + 16 MiB).
-pub const MIN_RAM_MIB: u64 = (PROGRAM_BASE + PROGRAM_SIZE) / (1024 * 1024);
-/// Space kept free for the stack at the top of the region.
-const MIN_STACK: u64 = 1024 * 1024;
+/// The stack at the top of a program's memory, mapped before it starts.
+pub const STACK_SIZE: u64 = 1024 * 1024;
 const MAPPED_LIMIT: u64 = 1 << 32;
 
 const RFLAGS_IF: u64 = 1 << 9;
@@ -128,7 +125,7 @@ pub fn forget(slot: usize) {
 }
 
 fn in_program(rip: u64) -> bool {
-    (PROGRAM_BASE..PROGRAM_BASE + PROGRAM_SIZE).contains(&rip)
+    paging::in_window(rip)
 }
 
 /// Makes the interrupted program end: the `iretq` lands in `program_return`.
@@ -155,10 +152,17 @@ pub fn check_break(frame: &mut InterruptFrame) {
     }
 }
 
-/// Checks that a program-supplied buffer is in mapped memory.
+/// Checks that a program-supplied buffer is in mapped memory, and gives the part of it in the
+/// program's window its pages now: kernel code that holds a lock must never fault for one.
 fn buffer(ptr: u64, len: u64) -> Option<(*mut u8, usize)> {
     let end = ptr.checked_add(len)?;
-    (end <= MAPPED_LIMIT && len <= PROGRAM_SIZE).then_some((ptr as *mut u8, len as usize))
+    if end > MAPPED_LIMIT {
+        return None;
+    }
+    if len > 0 && ptr < paging::window_end() && end > PROGRAM_BASE && !paging::populate(task::current(), ptr, end) {
+        return None;
+    }
+    Some((ptr as *mut u8, len as usize))
 }
 
 pub(crate) fn bytes<'a>(ptr: u64, len: u64) -> Option<&'a [u8]> {
@@ -363,38 +367,42 @@ fn read_line(out: &mut dyn Write, buf: &mut [u8]) -> Option<usize> {
     }
 }
 
-/// Why a program cannot start now: this machine has too little RAM for any, or every program slot
-/// is taken.
-pub fn no_slot_error() -> CmdError {
-    CmdError::Message(match paging::usable_slots() {
-        0 => alloc::format!(
-            "this machine has too little RAM to run programs: they need at least {MIN_RAM_MIB} MiB (they run at {:#x}-{:#x})",
-            PROGRAM_BASE,
-            PROGRAM_BASE + PROGRAM_SIZE
-        ),
-        n => alloc::format!("no free program memory: {n} programs are already running"),
-    })
+/// Why no program can run on this machine.
+pub fn no_window_error() -> CmdError {
+    CmdError::Message(alloc::format!(
+        "programs cannot run here: the memory map leaves no room at {PROGRAM_BASE:#x}, where they run"
+    ))
 }
 
-/// Loads `image` at PROGRAM_BASE in a free program slot and runs it. Program output goes to
-/// `out`.
+/// Loads `image` at PROGRAM_BASE in a new address space of the running task and runs it.
+/// Program output goes to `out`.
 pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str, out: &mut dyn Write) -> CmdResult {
     let me = task::current();
     if is_running() {
         return Err("a program is already running".into());
     }
-    if image.len() as u64 + zero_fill as u64 > PROGRAM_SIZE - MIN_STACK {
-        return Err("program too large (15 MiB at most)".into());
+    let size = paging::window_size();
+    if size < STACK_SIZE * 2 {
+        return Err(no_window_error());
     }
-    // A background job was given its slot when it started (`paging::reserve`).
-    let Some(slot) = paging::slot_of_task(me).or_else(|| paging::alloc(me)) else {
-        return Err(no_slot_error());
-    };
-    task::set_cr3(paging::cr3_of(slot));
+    if image.len() as u64 + zero_fill as u64 > size - STACK_SIZE {
+        return Err(CmdError::Message(alloc::format!(
+            "program too large ({} MiB at most on this machine)",
+            (size - STACK_SIZE) >> 20
+        )));
+    }
+    const NO_MEMORY: &str = "not enough memory to start the program";
+    let Some(cr3) = paging::create(me) else { return Err(NO_MEMORY.into()) };
+    let stack_top = paging::window_end();
+    // The image and the stack get their pages now; the rest as the program touches it.
+    let image_end = PROGRAM_BASE + image.len() as u64;
+    if !paging::populate(me, stack_top - STACK_SIZE, stack_top) || !paging::populate(me, PROGRAM_BASE, image_end) {
+        paging::destroy(me);
+        return Err(NO_MEMORY.into());
+    }
+    task::set_cr3(cr3);
     unsafe {
-        let base = PROGRAM_BASE as *mut u8;
-        core::ptr::write_bytes(base, 0, PROGRAM_SIZE as usize);
-        core::ptr::copy_nonoverlapping(image.as_ptr(), base, image.len());
+        core::ptr::copy_nonoverlapping(image.as_ptr(), PROGRAM_BASE as *mut u8, image.len());
         // The context outlives the call below, and is cleared before `out` goes away.
         let raw: *mut (dyn Write + '_) = &mut *out;
         CONTEXTS[me] = Some(Context {
@@ -411,7 +419,7 @@ pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str
     }
     RUNNING[me].store(true, Ordering::Relaxed);
     let rax = unsafe {
-        program_enter(PROGRAM_BASE + entry as u64, PROGRAM_BASE + PROGRAM_SIZE, KERNEL_RSP[me].as_ptr())
+        program_enter(PROGRAM_BASE + entry as u64, stack_top, KERNEL_RSP[me].as_ptr())
     };
     RUNNING[me].store(false, Ordering::Relaxed);
     let context = unsafe { CONTEXTS[me].take() };
@@ -419,7 +427,7 @@ pub fn run_image(image: &[u8], entry: u32, zero_fill: u32, args: &str, cwd: &str
     // Programs can do anything, including `cli`; the kernel needs interrupts.
     crate::cpu::sti();
     task::set_cr3(paging::kernel_cr3());
-    paging::free(slot);
+    paging::destroy(me);
     // A window of the program goes with it, and an error ending says so in a toast.
     crate::vexwin::forget(me);
     if crate::wm::progwin::program_ended(me) {

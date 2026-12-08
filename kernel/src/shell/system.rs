@@ -27,6 +27,12 @@ fn check_mapped(addr: u64, len: u64) -> Result<(), CmdError> {
     }
 }
 
+/// Where the kernel reaches a physical address: the program window (64 MiB up) is not mapped in
+/// the shell's tables, so its RAM is read through the RAM map.
+fn reach(addr: u64, len: u64) -> Result<u64, CmdError> {
+    crate::paging::shell_reach(addr, len).ok_or_else(|| "address not mapped (no RAM there)".into())
+}
+
 /// The value size picked with `-b` (1), `-w` (2), `-d` (4) or `-q` (8); `-b` is the default.
 fn unit(a: &Args, allowed: &str) -> Result<usize, CmdError> {
     if a.count_of(allowed) > 1 {
@@ -65,9 +71,10 @@ pub(super) fn cmd_peek(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResul
     };
     let len = len.min(MAX_PEEK).next_multiple_of(unit as u64);
     check_mapped(addr, len)?;
+    let at = reach(addr, len)?;
     let mut bytes = vec![0u8; len as usize];
     for (i, b) in bytes.iter_mut().enumerate() {
-        *b = unsafe { core::ptr::read_volatile((addr as usize + i) as *const u8) };
+        *b = unsafe { core::ptr::read_volatile((at as usize + i) as *const u8) };
     }
     dump(out, addr, &bytes, unit)?;
     Ok(())
@@ -89,8 +96,9 @@ pub(super) fn cmd_poke(_: &mut Shell, a: &Args, _: &mut dyn Write) -> CmdResult 
         bytes.extend_from_slice(&n.to_le_bytes()[..unit]);
     }
     check_mapped(addr, bytes.len() as u64)?;
+    let at = reach(addr, bytes.len() as u64)?;
     for (i, b) in bytes.iter().enumerate() {
-        unsafe { core::ptr::write_volatile((addr as usize + i) as *mut u8, *b) };
+        unsafe { core::ptr::write_volatile((at as usize + i) as *mut u8, *b) };
     }
     Ok(())
 }

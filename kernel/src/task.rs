@@ -42,7 +42,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-pub const MAX_TASKS: usize = 64;
+pub const MAX_TASKS: usize = 256;
 /// Kernel stack of each task (the boot task keeps the 64 KiB boot stack).
 pub const STACK_SIZE: usize = 64 * 1024;
 /// The boot task's slot.
@@ -303,23 +303,17 @@ pub const NO_SLOT: &str = "no free task slot";
 
 /// Starts a new task running `f`, with its own screen. Returns its slot.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<usize, &'static str> {
-    spawn_as(name, Kind::Window, None, f).map(|(slot, _)| slot)
+    spawn_as(name, Kind::Window, f).map(|(slot, _)| slot)
 }
 
 /// Starts a background job running `f` (see `job.rs`): a task with its own screen and an output
-/// ring, and no window. `program` is a program slot taken for it with `paging::reserve`, handed
-/// over before it runs (on an error it stays the caller's to free). Returns its slot and its id
-/// (a short job may have ended, and its slot gone to another task, before the caller asks).
-pub fn spawn_job(name: &str, program: Option<usize>, f: impl FnOnce() + Send + 'static) -> Result<(usize, u32), &'static str> {
-    spawn_as(name, Kind::Job, program, f)
+/// ring, and no window. Returns its slot and its id (a short job may have ended, and its slot
+/// gone to another task, before the caller asks).
+pub fn spawn_job(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(usize, u32), &'static str> {
+    spawn_as(name, Kind::Job, f)
 }
 
-fn spawn_as(
-    name: &str,
-    kind: Kind,
-    program: Option<usize>,
-    f: impl FnOnce() + Send + 'static,
-) -> Result<(usize, u32), &'static str> {
+fn spawn_as(name: &str, kind: Kind, f: impl FnOnce() + Send + 'static) -> Result<(usize, u32), &'static str> {
     const NO_MEMORY: &str = "not enough memory for a new task";
     reap();
     // A job's output ring, made first: nothing can fail once the task has its id.
@@ -368,12 +362,9 @@ fn spawn_as(
         tasks.next_id += 1;
         id
     };
-    // Before it can run: its first words go into the ring, and its program finds its slot.
+    // Before it can run: its first words go into the ring.
     if let Some(ring) = ring {
         console::install_output(slot, id, ring);
-    }
-    if let Some(program) = program {
-        crate::paging::give(program, slot);
     }
     let mut tasks = TASKS.lock();
     let task = &mut tasks.slots[slot];
@@ -912,7 +903,17 @@ pub fn join(slot: usize) {
 /// Boot self-test of `pick` on a made-up task table: round robin, UI first, input preemption,
 /// and that neither class starves the other. Pure; panics on failure.
 pub fn check_scheduler() {
-    let mut table = Box::new(Tasks { slots: [const { Task::EMPTY }; MAX_TASKS], next_id: 1, turn: BOOT });
+    // Built in place: the table is too big for a stack.
+    let mut table = unsafe {
+        let mut table = Box::<Tasks>::new_uninit();
+        let p = table.as_mut_ptr();
+        for i in 0..MAX_TASKS {
+            (&raw mut (*p).slots[i]).write(Task::EMPTY);
+        }
+        (&raw mut (*p).next_id).write(1);
+        (&raw mut (*p).turn).write(BOOT);
+        table.assume_init()
+    };
     let t = &mut *table;
     for i in [BOOT, 2, 3, 4] {
         t.slots[i].state = State::Ready;

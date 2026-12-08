@@ -1,165 +1,380 @@
-//! Program memory: one 16 MiB block of RAM per running program, all seen at `PROGRAM_BASE`.
+//! Address spaces: the kernel's, and one for each running program.
 //!
-//! Programs are assembled for the fixed address `PROGRAM_BASE` (64 MiB), so two programs can
-//! only run at once if each sees its own memory there. Stage2's page tables identity-map the
-//! first 4 GiB with 2 MiB pages. Program slot 0 is the identity-mapped block at 64 MiB itself,
-//! used with those page tables. Every other slot k is a block at 80 MiB + (k-1) * 16 MiB with its
-//! own copy of the tables, in which the 8 entries for 64-80 MiB point at that block instead.
-//! Everything else (the kernel, the heap, low memory, every block's own identity address) is
-//! mapped the same way in all of them.
-//!
-//! The tables are in `.bss`, below 4 GiB, because the BIOS trampoline saves CR3 as 32 bits.
+//! * **Identity map.** Stage2's tables (PML4 at 0xA000) map the first 4 GiB onto themselves with
+//!   2 MiB pages. The kernel image, low memory, devices and framebuffers are used through it.
+//!   Every PML4 is in `.bss`, below 4 GiB, because the BIOS trampoline keeps CR3 in 32 bits; a
+//!   BIOS call made for a program runs on the program's stack, under its tables.
+//! * **The program window**, `[PROGRAM_BASE, window_end())`. Programs are assembled for
+//!   `PROGRAM_BASE` (64 MiB). The window covers the RAM from there up to the first address that is
+//!   not RAM (below 4 GiB), at least 16 MiB, and it is unmapped in the kernel's space. Each program
+//!   gets its own space, a copy of the kernel's upper tables, where a page of the window gets a
+//!   zeroed 4 KiB page from the heap the first time it is touched (`handle_fault`). So a program
+//!   only uses the RAM it touches, and any number can run at once.
+//! * **The RAM map.** Every usable RAM page is also mapped at `RAM_MAP` + its physical address
+//!   (PML4 entry 1, shared by every space), RAM above 4 GiB included. The heap uses all RAM above
+//!   64 MiB through it, so it never collides with a program window.
 
 use crate::boot_info;
-use crate::program::{PROGRAM_BASE, PROGRAM_SIZE};
+use crate::program::PROGRAM_BASE;
 use crate::sync::SpinLock;
 use crate::task::MAX_TASKS;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use alloc::alloc::{alloc_zeroed, dealloc, Layout};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-pub const MAX_SLOTS: usize = 8;
 const ENTRIES: usize = 512;
+pub const PAGE: u64 = 4096;
 const PAGE_2M: u64 = 2 * 1024 * 1024;
+const GIB: u64 = 1 << 30;
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
-const FLAGS_MASK: u64 = 0xFFF;
-/// Physical address of program slot 1; the others follow every 16 MiB.
-const FIRST_EXTRA_BLOCK: u64 = PROGRAM_BASE + PROGRAM_SIZE;
+const PRESENT: u64 = 1;
+const WRITABLE: u64 = 1 << 1;
+const LARGE: u64 = 1 << 7;
+/// Where the RAM map starts: PML4 entry 1.
+pub const RAM_MAP: u64 = 512 * GIB;
+/// One PDPT of the RAM map covers this much physical memory.
+const RAM_MAP_SIZE: u64 = 512 * GIB;
+/// The smallest program window, used even where there is no RAM at 64 MiB.
+pub const MIN_WINDOW: u64 = 16 * 1024 * 1024;
+
+type Table = [u64; ENTRIES];
 
 #[repr(C, align(4096))]
-struct Tables {
-    pml4: [u64; ENTRIES],
-    pdpt: [u64; ENTRIES],
-    /// Covers 0-1 GiB, with entries 32-39 (64-80 MiB) pointing at the slot's block.
-    pd: [u64; ENTRIES],
-}
+struct Page(Table);
 
-static mut TABLES: [Tables; MAX_SLOTS] =
-    [const { Tables { pml4: [0; ENTRIES], pdpt: [0; ENTRIES], pd: [0; ENTRIES] } }; MAX_SLOTS];
+static mut RAM_PDPT: Page = Page([0; ENTRIES]);
+/// The RAM map's tables for the first 4 GiB, so most machines need no heap for it.
+static mut RAM_PDS: [Page; 4] = [const { Page([0; ENTRIES]) }; 4];
+/// Each task's PML4 for a program, by task slot.
+static mut PML4S: [Page; MAX_TASKS] = [const { Page([0; ENTRIES]) }; MAX_TASKS];
 
 static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
-/// The slot's block is ordinary RAM.
-static USABLE: [AtomicBool; MAX_SLOTS] = [const { AtomicBool::new(false) }; MAX_SLOTS];
-/// The task slot using each program slot.
-static OWNER: SpinLock<[Option<usize>; MAX_SLOTS]> = SpinLock::new([None; MAX_SLOTS]);
+static WINDOW_END: AtomicU64 = AtomicU64::new(PROGRAM_BASE);
+/// Physical memory below this is in the RAM map (where it is RAM).
+static RAM_MAPPED: AtomicU64 = AtomicU64::new(0);
 
-/// Physical address of a program slot's 16 MiB.
-pub fn block_of(slot: usize) -> u64 {
-    if slot == 0 {
-        PROGRAM_BASE
+/// A program's address space.
+struct Space {
+    /// Physical address of its PML4.
+    pml4: u64,
+    /// Pages of the window it has touched.
+    pages: usize,
+}
+
+static SPACES: SpinLock<[Option<Space>; MAX_TASKS]> = SpinLock::new([const { None }; MAX_TASKS]);
+/// Program spaces that exist, for the self-tests.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// A pointer through which the kernel reaches physical address `phys` in every space: identity
+/// below the window, the RAM map above it.
+fn reach(phys: u64) -> u64 {
+    if phys < PROGRAM_BASE {
+        phys
     } else {
-        FIRST_EXTRA_BLOCK + (slot as u64 - 1) * PROGRAM_SIZE
+        RAM_MAP + phys
     }
 }
 
-fn ram_at(base: u64) -> bool {
-    let end = base + PROGRAM_SIZE;
-    end <= 1 << 32
-        && boot_info::get().is_some_and(|info| {
-            info.memory_map().iter().any(|r| r.is_usable() && r.base <= base && r.base + r.length >= end)
-        })
+/// The physical address behind a kernel pointer: an identity-mapped one, or one in the RAM map.
+pub fn virt_to_phys(addr: u64) -> u64 {
+    if (RAM_MAP..RAM_MAP + RAM_MAP_SIZE).contains(&addr) {
+        addr - RAM_MAP
+    } else {
+        addr
+    }
 }
 
-/// Builds the page tables of every program slot that has RAM behind it. Needs the BootInfo.
+fn table(phys: u64) -> *mut Table {
+    reach(phys & ADDR_MASK) as *mut Table
+}
+
+const PAGE_LAYOUT: Layout = match Layout::from_size_align(PAGE as usize, PAGE as usize) {
+    Ok(layout) => layout,
+    Err(_) => panic!(),
+};
+
+/// A zeroed page from the heap, as a physical address.
+fn new_page() -> Option<u64> {
+    let ptr = unsafe { alloc_zeroed(PAGE_LAYOUT) };
+    (!ptr.is_null()).then(|| virt_to_phys(ptr as u64))
+}
+
+/// Gives a page back to the heap; `entry` is its address or a table entry pointing at it.
+fn free_page(entry: u64) {
+    unsafe { dealloc(reach(entry & ADDR_MASK) as *mut u8, PAGE_LAYOUT) };
+}
+
+fn usable(map: &[boot_info::MemoryRegion]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    map.iter().filter(|r| r.is_usable()).map(|r| (r.base, r.base.saturating_add(r.length)))
+}
+
+/// The end of the program window: the RAM that goes on without a gap from `PROGRAM_BASE`, in
+/// whole 2 MiB pages below 4 GiB. With less than 16 MiB of it, 16 MiB if nothing else is there.
+fn find_window_end(map: &[boot_info::MemoryRegion]) -> u64 {
+    let mut end = PROGRAM_BASE;
+    while let Some(next) = usable(map).filter(|&(s, e)| s <= end && e > end).map(|(_, e)| e).max() {
+        end = next;
+    }
+    end = end.min(4 * GIB) / PAGE_2M * PAGE_2M;
+    if end < PROGRAM_BASE + MIN_WINDOW {
+        // Stop below the next thing the memory map names (ACPI tables, say).
+        let next = map
+            .iter()
+            .filter(|r| r.base.saturating_add(r.length) > PROGRAM_BASE)
+            .map(|r| r.base.max(PROGRAM_BASE))
+            .filter(|&b| b >= end)
+            .min()
+            .unwrap_or(u64::MAX);
+        end = end.max((PROGRAM_BASE + MIN_WINDOW).min(next / PAGE_2M * PAGE_2M));
+    }
+    end
+}
+
+/// Sets up the program window and the RAM map. Needs the BootInfo and the heap's low region.
 pub fn init() {
     let cr3 = crate::cpu::read_cr3() & ADDR_MASK;
     KERNEL_CR3.store(cr3, Ordering::Relaxed);
-    let kernel_pml4 = cr3 as *const [u64; ENTRIES];
-    let first = PROGRAM_BASE / PAGE_2M;
+    let Some(info) = boot_info::get() else { return };
+    let map = info.memory_map();
+    let end = find_window_end(map);
+    WINDOW_END.store(end, Ordering::Relaxed);
     unsafe {
-        let pdpt_addr = (*kernel_pml4)[0] & ADDR_MASK;
-        let kernel_pdpt = pdpt_addr as *const [u64; ENTRIES];
-        let pd_addr = (*kernel_pdpt)[0] & ADDR_MASK;
-        let kernel_pd = pd_addr as *const [u64; ENTRIES];
-        for slot in 0..MAX_SLOTS {
-            if !ram_at(block_of(slot)) {
-                continue;
-            }
-            USABLE[slot].store(true, Ordering::Relaxed);
-            if slot == 0 {
-                continue;
-            }
-            let tables = &raw mut TABLES[slot];
-            (*tables).pml4 = *kernel_pml4;
-            (*tables).pml4[0] = (&raw const (*tables).pdpt) as u64 | ((*kernel_pml4)[0] & FLAGS_MASK);
-            (*tables).pdpt = *kernel_pdpt;
-            (*tables).pdpt[0] = (&raw const (*tables).pd) as u64 | ((*kernel_pdpt)[0] & FLAGS_MASK);
-            (*tables).pd = *kernel_pd;
-            for i in 0..(PROGRAM_SIZE / PAGE_2M) {
-                let entry = (first + i) as usize;
-                (*tables).pd[entry] = (block_of(slot) + i * PAGE_2M) | ((*kernel_pd)[entry] & FLAGS_MASK);
+        let pml4 = table(cr3);
+        let pdpt = table((*pml4)[0]);
+        // The window is unmapped in the kernel's space: a stray pointer into it faults.
+        let mut page = PROGRAM_BASE;
+        while page < end {
+            let pd = table((*pdpt)[(page / GIB) as usize]);
+            (*pd)[((page % GIB) / PAGE_2M) as usize] = 0;
+            page += PAGE_2M;
+        }
+
+        let ram_pdpt = &raw mut RAM_PDPT.0;
+        let mut mapped_to = RAM_MAP_SIZE;
+        'regions: for (start, stop) in usable(map) {
+            let mut page = start / PAGE_2M * PAGE_2M;
+            while page < stop.min(RAM_MAP_SIZE) {
+                let gib = (page / GIB) as usize;
+                if (*ram_pdpt)[gib] == 0 {
+                    let pd = if gib < 4 {
+                        Some((&raw const RAM_PDS[gib]) as u64)
+                    } else {
+                        new_page()
+                    };
+                    let Some(pd) = pd else {
+                        mapped_to = mapped_to.min(gib as u64 * GIB);
+                        break 'regions;
+                    };
+                    (*ram_pdpt)[gib] = pd | PRESENT | WRITABLE;
+                }
+                let pd = table((*ram_pdpt)[gib]);
+                (*pd)[((page % GIB) / PAGE_2M) as usize] = page | PRESENT | WRITABLE | LARGE;
+                page += PAGE_2M;
             }
         }
+        (*pml4)[1] = (&raw const RAM_PDPT) as u64 | PRESENT | WRITABLE;
+        RAM_MAPPED.store(mapped_to, Ordering::Relaxed);
+        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack));
     }
 }
 
-/// Stage2's page tables, which every task uses when it is not running a program in slot 1+.
+/// Physical memory below this is reachable through the RAM map.
+pub fn ram_mapped() -> u64 {
+    RAM_MAPPED.load(Ordering::Relaxed)
+}
+
+/// The kernel's page tables, which every task uses when it is not running a program.
 pub fn kernel_cr3() -> u64 {
     KERNEL_CR3.load(Ordering::Relaxed)
 }
 
-/// The page tables for a program slot.
-pub fn cr3_of(slot: usize) -> u64 {
-    if slot == 0 {
-        kernel_cr3()
-    } else {
-        unsafe { (&raw const TABLES[slot]) as u64 }
+/// The end of the program window; equal to `PROGRAM_BASE` if this machine has none.
+pub fn window_end() -> u64 {
+    WINDOW_END.load(Ordering::Relaxed)
+}
+
+/// The size of a program's memory, `PROGRAM_BASE` to `window_end()`.
+pub fn window_size() -> u64 {
+    window_end() - PROGRAM_BASE
+}
+
+pub fn in_window(addr: u64) -> bool {
+    (PROGRAM_BASE..window_end()).contains(&addr)
+}
+
+/// The GiBs the window touches, as PDPT indexes.
+fn window_gibs() -> core::ops::Range<usize> {
+    let end = window_end();
+    if end == PROGRAM_BASE {
+        return 0..0;
     }
+    (PROGRAM_BASE / GIB) as usize..((end - 1) / GIB) as usize + 1
 }
 
-/// How many programs can run at once on this machine.
-pub fn usable_slots() -> usize {
-    USABLE.iter().filter(|u| u.load(Ordering::Relaxed)).count()
-}
-
-/// Takes a free program slot for task `task`. The boot task prefers slot 0, so the shell
-/// without the desktop runs programs exactly where it always did; other tasks prefer the rest.
-pub fn alloc(task: usize) -> Option<usize> {
-    let mut owners = OWNER.lock();
-    let free = |i: usize| owners[i].is_none() && USABLE[i].load(Ordering::Relaxed);
-    let slot = if task == crate::task::BOOT {
-        (0..MAX_SLOTS).find(|&i| free(i))
-    } else {
-        (1..MAX_SLOTS).chain(0..1).find(|&i| free(i))
-    }?;
-    owners[slot] = Some(task);
-    Some(slot)
-}
-
-pub fn free(slot: usize) {
-    if let Some(owner) = OWNER.lock().get_mut(slot) {
-        *owner = None;
-    }
-}
-
-/// The owner of a program slot taken for a task that does not exist yet.
-const RESERVED: usize = usize::MAX;
-
-/// Takes a free program slot for a background job about to start, so that a program started
-/// right after it cannot take it first: `give` hands it to the job's task before that runs, and
-/// `run_image` uses it; `free` gives it back if the job cannot start.
-pub fn reserve() -> Option<usize> {
-    alloc(RESERVED)
-}
-
-/// Hands a slot taken with `reserve` to task `task`.
-pub fn give(slot: usize, task: usize) {
-    if let Some(owner) = OWNER.lock().get_mut(slot).filter(|o| **o == Some(RESERVED)) {
-        *owner = Some(task);
-    }
-}
-
-/// How many more programs can start now.
-pub fn free_slots() -> usize {
-    let owners = OWNER.lock();
-    (0..MAX_SLOTS).filter(|&i| owners[i].is_none() && USABLE[i].load(Ordering::Relaxed)).count()
-}
-
-/// Frees whatever program slot a task that ended (or was killed) still had.
-pub fn release_task(task: usize) {
-    for owner in OWNER.lock().iter_mut() {
-        if *owner == Some(task) {
-            *owner = None;
+/// Makes an empty program space for task `task` and returns its CR3, or `None` if the heap
+/// cannot hold its tables. A space the task still had is freed first.
+pub fn create(task: usize) -> Option<u64> {
+    destroy(task);
+    let pml4 = unsafe { (&raw const PML4S[task]) as u64 };
+    let mut tables = [0u64; 6];
+    let mut made = 0;
+    let fail = |tables: &[u64]| {
+        for &t in tables {
+            free_page(t);
+        }
+        None
+    };
+    unsafe {
+        let kernel = table(kernel_cr3());
+        *table(pml4) = *kernel;
+        let Some(pdpt) = new_page() else { return fail(&tables[..made]) };
+        tables[made] = pdpt;
+        made += 1;
+        let kernel_pdpt = table((*kernel)[0]);
+        *table(pdpt) = *kernel_pdpt;
+        (*table(pml4))[0] = pdpt | ((*kernel)[0] & !ADDR_MASK);
+        for gib in window_gibs() {
+            let Some(pd) = new_page() else { return fail(&tables[..made]) };
+            tables[made] = pd;
+            made += 1;
+            *table(pd) = *table((*kernel_pdpt)[gib]);
+            (*table(pdpt))[gib] = pd | ((*kernel_pdpt)[gib] & !ADDR_MASK);
         }
     }
+    SPACES.lock()[task] = Some(Space { pml4, pages: 0 });
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    Some(pml4)
+}
+
+/// Frees a task's program space and every page it touched. The task must not be using it (the
+/// running task loads the kernel's tables first).
+pub fn destroy(task: usize) {
+    let Some(space) = SPACES.lock().get_mut(task).and_then(Option::take) else { return };
+    LIVE.fetch_sub(1, Ordering::Relaxed);
+    let (first, end) = (PROGRAM_BASE, window_end());
+    unsafe {
+        let pdpt = (*table(space.pml4))[0];
+        for gib in window_gibs() {
+            let pd = (*table(pdpt))[gib];
+            let mut page = first.max(gib as u64 * GIB);
+            while page < end.min((gib as u64 + 1) * GIB) {
+                let pde = (*table(pd))[((page % GIB) / PAGE_2M) as usize];
+                if pde & PRESENT != 0 {
+                    for &pte in (*table(pde)).iter() {
+                        if pte & PRESENT != 0 {
+                            free_page(pte);
+                        }
+                    }
+                    free_page(pde);
+                }
+                page += PAGE_2M;
+            }
+            free_page(pd);
+        }
+        free_page(pdpt);
+    }
+}
+
+/// What `handle_fault` did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// Not a fault of a program's window: handle it as before.
+    NotMine,
+    /// A page was mapped; run the instruction again.
+    Mapped,
+    /// The heap has no page left for it.
+    OutOfMemory,
+}
+
+/// Gives the window page at `addr` of the space `pml4` a zeroed page if it has none. Returns
+/// whether it made one, or `None` if the heap had no page.
+unsafe fn map(pml4: u64, addr: u64) -> Option<bool> {
+    unsafe {
+        let pdpt = (*table(pml4))[0];
+        let pd = table((*table(pdpt))[(addr / GIB) as usize]);
+        let pde = &mut (*pd)[((addr % GIB) / PAGE_2M) as usize];
+        if *pde & PRESENT == 0 {
+            *pde = new_page()? | PRESENT | WRITABLE;
+        }
+        let pte = &mut (*table(*pde))[((addr % PAGE_2M) / PAGE) as usize];
+        if *pte & PRESENT != 0 {
+            return Some(false);
+        }
+        *pte = new_page()? | PRESENT | WRITABLE;
+        Some(true)
+    }
+}
+
+/// A page fault at `addr` with `error_code`: gives the running program's window a page there if
+/// it has none yet. Runs with interrupts off, in the faulting task, on its own stack.
+pub fn handle_fault(addr: u64, error_code: u64) -> Fault {
+    if error_code & PRESENT != 0 || !in_window(addr) {
+        return Fault::NotMine;
+    }
+    let task = crate::task::current();
+    let mut spaces = SPACES.lock();
+    let Some(space) = spaces.get_mut(task).and_then(Option::as_mut) else { return Fault::NotMine };
+    if crate::cpu::read_cr3() & ADDR_MASK != space.pml4 {
+        return Fault::NotMine;
+    }
+    match unsafe { map(space.pml4, addr) } {
+        Some(made) => {
+            space.pages += made as usize;
+            crate::cpu::invlpg(addr);
+            Fault::Mapped
+        }
+        None => Fault::OutOfMemory,
+    }
+}
+
+/// Maps `[start, end)` of a task's window at once, for its stack: an interrupt pushes its frame
+/// on the program's stack, and a page fault there could lose the interrupt. False if the heap
+/// ran out (what was mapped stays, and goes with the space).
+pub fn populate(task: usize, start: u64, end: u64) -> bool {
+    let end = end.min(window_end());
+    let mut page = start.max(PROGRAM_BASE) / PAGE * PAGE;
+    while page < end {
+        // 2 MiB per hold of the lock, so interrupts are not off for long.
+        let mut spaces = SPACES.lock();
+        let Some(space) = spaces.get_mut(task).and_then(Option::as_mut) else { return false };
+        let chunk_end = end.min((page / PAGE_2M + 1) * PAGE_2M);
+        while page < chunk_end {
+            match unsafe { map(space.pml4, page) } {
+                Some(made) => space.pages += made as usize,
+                None => return false,
+            }
+            page += PAGE;
+        }
+    }
+    true
+}
+
+/// Bytes of window a task's program has touched, if it runs one.
+pub fn memory_of(task: usize) -> Option<u64> {
+    SPACES.lock().get(task)?.as_ref().map(|s| s.pages as u64 * PAGE)
+}
+
+/// How many program spaces exist.
+pub fn live_spaces() -> usize {
+    LIVE.load(Ordering::Relaxed)
+}
+
+/// Where the kernel reaches physical `[addr, addr + len)` from the shell (`peek`, `poke`): the
+/// address itself, or for the program window (unmapped in the kernel's space) its RAM map alias.
+/// `None` if part of it is in the window but not RAM.
+pub fn shell_reach(addr: u64, len: u64) -> Option<u64> {
+    let end = addr.checked_add(len)?;
+    if end <= PROGRAM_BASE || addr >= window_end() {
+        return Some(addr);
+    }
+    let ram = boot_info::get().is_some_and(|info| {
+        usable(info.memory_map()).any(|(s, e)| s <= addr && e >= end) && end <= ram_mapped()
+    });
+    ram.then(|| RAM_MAP + addr)
+}
+
+/// Frees what a task that ended (or was killed) still had.
+pub fn release_task(task: usize) {
+    destroy(task);
 }
 
 const IA32_PAT: u32 = 0x277;
@@ -169,14 +384,12 @@ const PAT_ENTRY1_WC: u64 = 0x01 << 8;
 const PAT_ENTRY1_MASK: u64 = 0xFF << 8;
 const PDE_PWT: u64 = 1 << 3;
 const PDE_PCD: u64 = 1 << 4;
-const PDE_LARGE: u64 = 1 << 7;
 const PDE_PAT: u64 = 1 << 12;
-const GIB: u64 = 1 << 30;
 
 /// Makes `[base, base + len)` write-combining, so drawing into a framebuffer is fast on real
 /// hardware (the BIOS usually leaves video memory uncached, which is many times slower). Only for
-/// addresses between 1 GiB and 4 GiB: their page tables (stage2's PDs 1-3) are shared by every
-/// program slot. Does nothing on a CPU without PAT.
+/// addresses between 1 GiB and 4 GiB outside the program window: their tables are stage2's, which
+/// program spaces share unless the window reaches that GiB. Does nothing on a CPU without PAT.
 pub fn set_write_combining(base: u64, len: u64) {
     let has_pat = crate::cpu::cpuid(1, 0).edx & (1 << 16) != 0;
     if !has_pat || base < GIB || base.saturating_add(len) > 4 * GIB || len == 0 {
@@ -187,14 +400,14 @@ pub fn set_write_combining(base: u64, len: u64) {
     if pat != wanted {
         crate::cpu::write_msr(IA32_PAT, wanted);
     }
-    let pml4 = (kernel_cr3() & ADDR_MASK) as *const [u64; ENTRIES];
+    let pml4 = table(kernel_cr3());
     let mut page = base / PAGE_2M * PAGE_2M;
     while page < base + len {
         unsafe {
-            let pdpt = ((*pml4)[0] & ADDR_MASK) as *const [u64; ENTRIES];
-            let pd = ((*pdpt)[(page / GIB) as usize] & ADDR_MASK) as *mut [u64; ENTRIES];
+            let pdpt = table((*pml4)[0]);
+            let pd = table((*pdpt)[(page / GIB) as usize]);
             let entry = &mut (*pd)[((page % GIB) / PAGE_2M) as usize];
-            if *entry & PDE_LARGE != 0 {
+            if *entry & LARGE != 0 {
                 *entry = (*entry & !(PDE_PCD | PDE_PAT)) | PDE_PWT;
             }
         }
@@ -202,15 +415,3 @@ pub fn set_write_combining(base: u64, len: u64) {
         page += PAGE_2M;
     }
 }
-
-/// Program slots in use, with the task slot using each.
-pub fn owners() -> [Option<usize>; MAX_SLOTS] {
-    *OWNER.lock()
-}
-
-/// The program slot task `task` uses, if any.
-pub fn slot_of_task(task: usize) -> Option<usize> {
-    OWNER.lock().iter().position(|&o| o == Some(task))
-}
-
-const _: () = assert!(MAX_TASKS >= MAX_SLOTS);

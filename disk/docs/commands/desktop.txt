@@ -50,9 +50,9 @@ One line per task, for example:
       ID  STATE        MEMORY  DESK  NAME
        0  waiting      -       -     desktop
     *  1  running      -       1     tasks
-       2  waiting      slot 1  2     clock
-       3  needs input  slot 2  -     guess &
-    (* = in front; MEMORY = the program slot of a running program)
+       2  waiting      2 MiB   2     clock
+       3  needs input  2 MiB   -     guess &
+    (* = in front; MEMORY = the memory a running program uses)
     (DESK = the number of the desktop its window is on)
     (a name ending in & is a background job: see 'jobs')
 ID is the task's number; 0 is the boot shell, called "desktop" while
@@ -62,8 +62,8 @@ after the name, jobs.txt), which have one only after 'fg'. STATE is one
 of: running (the task giving this list), ready (waiting for its turn on
 the processor), waiting (for a key or a timer), needs input (a background
 job waiting for a key it cannot get without a window), ended (being
-cleaned up). MEMORY is the program slot of a task that runs a program
-(programs.txt). DESK is the desktop its window is on, 1 to 8
+cleaned up). MEMORY is the memory used by a task that runs a program
+(programs.txt), rounded up. DESK is the desktop its window is on, 1 to 8
 (desktop.txt), and - when it has no window. '*' marks the task in front,
 which gets the keys. A terminal is listed under the command it is
 running, or "Terminal" while it waits at the prompt.
@@ -74,11 +74,11 @@ jobs                                      list the background jobs
 Lists the background jobs (started with a trailing '&', jobs.txt): the
 running ones, then those that have ended and have not been reported yet:
       ID  STATE        RUN TIME  MEMORY  NAME
-       5  waiting          0:00  slot 1  clock
+       5  waiting          0:00  2 MiB   clock
        4  done             0:00  -       hello
 STATE is ready, waiting or needs input for a running job, and done, exit
 code N, crashed, stopped, killed or failed for one that has ended. RUN
-TIME is the processor time it used, MEMORY its program slot. An ended job
+TIME is the processor time it used, MEMORY its program's memory. An ended job
 leaves the list once the terminal that started it has said how it ended.
   -o  --output ID   print what job ID printed: its last 16 KiB. Kept
                     while it runs and for the 8 jobs that ended last.
