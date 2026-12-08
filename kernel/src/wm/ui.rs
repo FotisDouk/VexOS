@@ -629,7 +629,7 @@ impl Ui {
         let (mut c, ox, oy) = match &self.eye {
             Some(eye) => {
                 drop(c);
-                eye.draw(t);
+                eye.draw(t, wallpaper::background(look));
                 let Some(again) = t.canvas() else { return };
                 again
             }

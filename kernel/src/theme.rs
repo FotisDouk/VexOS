@@ -151,9 +151,9 @@ pub const OPTIONS: &[(&str, &str, &str)] = &[
     ("wallpaper", "none eye <file.bmp>", "the windowed desktop's picture (none: black)"),
     ("wallpaper.mode", "fill fit center tile", "how the picture covers the screen"),
     ("eye.sclera", "#rrggbb", "the eye wallpaper: the white of the eye"),
-    ("eye.vein", "#rrggbb", "the eye wallpaper: veins and glitches"),
+    ("eye.vein", "#rrggbb", "the eye wallpaper: its glow, sparks and outlines"),
     ("eye.iris", "#rrggbb", "the eye wallpaper: the middle of the iris"),
-    ("eye.ring", "#rrggbb", "the eye wallpaper: the iris's edge and the lids"),
+    ("eye.ring", "#rrggbb", "the eye wallpaper: the iris's edge, lids and shadows"),
     ("eye.pupil", "#rrggbb", "the eye wallpaper: the V in the iris"),
     ("effects", "all windows off", "3D desktop effects: all, window animations only, or none"),
 ];

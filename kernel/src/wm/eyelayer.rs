@@ -4,7 +4,7 @@
 
 use super::compose::Target;
 use super::Desk;
-use gfx::ui::eye::{Eye, EyeColors, FRAME_MS};
+use gfx::ui::eye::{add, Eye, EyeColors, FRAME_MS};
 use gfx::Rect;
 
 pub struct EyeLayer {
@@ -75,8 +75,9 @@ impl EyeLayer {
         });
     }
 
-    /// Draws the cells that touch the target's clip rectangle.
-    pub fn draw(&self, t: &mut Target) {
+    /// Draws the cells that touch the target's clip rectangle, over the desktop's colour
+    /// `under` (already there).
+    pub fn draw(&self, t: &mut Target, under: u32) {
         let (cw, ch) = self.cell;
         let clip = t.clip;
         let c0 = ((clip.x - self.origin.0) / cw).max(0) as usize;
@@ -86,8 +87,13 @@ impl EyeLayer {
         for row in r0..r1 {
             for col in c0..c1 {
                 let cell = self.eye.cell(col, row);
+                let (x, y) = (self.origin.0 + col as i32 * cw, self.origin.1 + row as i32 * ch);
+                // the glow behind the character (light on the desktop's colour), then the character
+                if cell.bg != 0 {
+                    t.fill(Rect::new(x, y, cw, ch), add(under, cell.bg));
+                }
                 if cell.ch > b' ' {
-                    t.glyph(self.origin.0 + col as i32 * cw, self.origin.1 + row as i32 * ch, cell.ch, cell.fg);
+                    t.glyph(x, y, cell.ch, cell.fg);
                 }
             }
         }
