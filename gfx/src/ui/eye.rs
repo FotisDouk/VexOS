@@ -39,7 +39,7 @@ pub struct Cell {
 }
 
 /// The characters from empty to full.
-const RAMP: &[u8; 16] = b" .'`,:;-~+=*?%#@";
+const RAMP: &[u8; 16] = b" .'`,:;-~+=*o%#@";
 /// Milliseconds between two pictures (60 a second).
 pub const FRAME_MS: u64 = 16;
 /// Left alone this long (no pointer movement, no click) it falls asleep.
@@ -218,6 +218,7 @@ pub struct Eye {
     rows: usize,
     cells: Vec<Cell>,
     next: Vec<Cell>,
+    tone: Vec<u16>,
     gaze_x: Spring,
     gaze_y: Spring,
     lid: Spring,
@@ -256,6 +257,7 @@ impl Eye {
             rows: 0,
             cells: Vec::new(),
             next: Vec::new(),
+            tone: Vec::new(),
             gaze_x: Spring::default(),
             gaze_y: Spring::default(),
             lid: Spring::at(1000),
@@ -308,18 +310,21 @@ impl Eye {
         let n = cols.saturating_mul(rows);
         self.cells = Vec::new();
         self.next = Vec::new();
+        self.tone = Vec::new();
         self.cols = 0;
         self.rows = 0;
         if n == 0 {
             return true;
         }
-        if n > 1 << 20 || self.cells.try_reserve_exact(n).is_err() || self.next.try_reserve_exact(n).is_err() {
+        if n > 1 << 20 || self.cells.try_reserve_exact(n).is_err() || self.next.try_reserve_exact(n).is_err() || self.tone.try_reserve_exact(n).is_err() {
             self.cells = Vec::new();
             self.next = Vec::new();
+            self.tone = Vec::new();
             return false;
         }
         self.cells.resize(n, Cell::default());
         self.next.resize(n, Cell::default());
+        self.tone.resize(n, 0);
         self.cols = cols;
         self.rows = rows;
         true
@@ -584,6 +589,7 @@ impl Eye {
                 self.next[row * cols + col] = cell;
             }
         }
+        self.edges(c, (c0, c1, r0, r1));
         self.overlays(c, now_ms);
         for row in 0..rows {
             let mut run = usize::MAX;
@@ -601,6 +607,45 @@ impl Eye {
             }
             if run != usize::MAX {
                 changed(run, row, cols - run);
+            }
+        }
+    }
+
+    /// Sharpens the picture the way ASCII artists do: where the tone changes fast (the rim of the
+    /// pupil, the lids, the highlights, the edge of the iris), the bright cell on the edge gets a
+    /// stroke that follows it (`|`, `-`, `/` or `\`) instead of a letter picked by brightness.
+    fn edges(&mut self, c: &EyeColors, (c0, c1, r0, r1): (usize, usize, usize, usize)) {
+        let cols = self.cols;
+        for (i, cell) in self.next.iter().enumerate() {
+            let level = if cell.ch == 0 { 0 } else { RAMP.iter().position(|&x| x == cell.ch).unwrap_or(8) as i64 };
+            let lum = ((cell.fg >> 16) & 0xFF).max((cell.fg >> 8) & 0xFF).max(cell.fg & 0xFF) as i64;
+            self.tone[i] = (level * lum).min(65_535) as u16;
+        }
+        for row in r0.max(1)..r1.min(self.rows.saturating_sub(1)) {
+            for col in c0.max(1)..c1.min(cols.saturating_sub(1)) {
+                let at = row * cols + col;
+                let cell = self.next[at];
+                // only the plain shaded cells; the brow's own strokes and the like stay
+                if cell.ch == 0 || !RAMP.contains(&cell.ch) {
+                    continue;
+                }
+                let t = |i: usize| self.tone[i] as i64;
+                let (l, rt, up, dn) = (t(at - 1), t(at + 1), t(at - cols), t(at + cols));
+                let (gx, gy) = (rt - l, (dn - up) / 2);
+                let (ax, ay) = (gx.abs(), gy.abs());
+                if ax.max(ay) < 1500 || t(at) * 4 < l + rt + up + dn {
+                    continue;
+                }
+                let ch = if ax > 2 * ay {
+                    b'|'
+                } else if ay > 2 * ax {
+                    b'-'
+                } else if (gx > 0) == (gy > 0) {
+                    b'/'
+                } else {
+                    b'\\'
+                };
+                self.next[at] = Cell { ch, fg: mix(cell.fg, c.sclera, 220) };
             }
         }
     }
