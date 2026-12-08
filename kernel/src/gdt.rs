@@ -54,7 +54,24 @@ static mut TSS_SEGMENT: TaskStateSegment = TaskStateSegment {
     iomap_base: size_of::<TaskStateSegment>() as u16,
 };
 
-static mut GDT: [u64; 7] = [
+/// The most helper CPUs (`smp`), each with a TSS of its own after the kernel's.
+pub const MAX_HELPERS: usize = 31;
+
+const GDT_ENTRIES: usize = 7 + 2 * MAX_HELPERS;
+
+static mut HELPER_TSS: [TaskStateSegment; MAX_HELPERS] = [const {
+    TaskStateSegment {
+        _reserved0: 0,
+        rsp: [0; 3],
+        _reserved1: 0,
+        ist: [0; 7],
+        _reserved2: 0,
+        _reserved3: 0,
+        iomap_base: size_of::<TaskStateSegment>() as u16,
+    }
+}; MAX_HELPERS];
+
+static mut GDT: [u64; GDT_ENTRIES] = [
     0,                     // 0x00 null
     0x00AF_9A00_0000_FFFF, // 0x08 kernel code, 64-bit
     0x00CF_9200_0000_FFFF, // 0x10 kernel data
@@ -62,6 +79,9 @@ static mut GDT: [u64; 7] = [
     0x00AF_FA00_0000_FFFF, // 0x20 user code, 64-bit, DPL 3
     0,                     // 0x28 TSS, low half (filled in by init)
     0,                     // 0x30 TSS, high half
+    // 0x38 on: the helper CPUs' TSS, two entries each (filled in by `load_on_helper`)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 fn stack_top(stack: *const Stack) -> u64 {
@@ -86,20 +106,51 @@ pub fn init() {
             iomap_base: size_of::<TaskStateSegment>() as u16,
         });
 
-        // 64-bit available TSS descriptor (type 0x9, present).
-        let base = &raw const TSS_SEGMENT as u64;
-        let limit = size_of::<TaskStateSegment>() as u64 - 1;
-        let low = (limit & 0xFFFF)
-            | (base & 0xFF_FFFF) << 16
-            | 0x89 << 40
-            | ((limit >> 16) & 0xF) << 48
-            | ((base >> 24) & 0xFF) << 56;
-        let gdt = &raw mut GDT;
-        (*gdt)[TSS as usize / 8] = low;
-        (*gdt)[TSS as usize / 8 + 1] = base >> 32;
+        set_tss(TSS, &raw const TSS_SEGMENT);
+        load(TSS);
+    }
+}
 
+/// Writes the 64-bit available TSS descriptor (type 0x9, present) for `tss` at `selector`.
+unsafe fn set_tss(selector: u16, tss: *const TaskStateSegment) {
+    let base = tss as u64;
+    let limit = size_of::<TaskStateSegment>() as u64 - 1;
+    let low = (limit & 0xFFFF) | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | ((limit >> 16) & 0xF) << 48 | ((base >> 24) & 0xFF) << 56;
+    unsafe {
+        let gdt = &raw mut GDT;
+        (*gdt)[selector as usize / 8] = low;
+        (*gdt)[selector as usize / 8 + 1] = base >> 32;
+    }
+}
+
+/// On helper CPU `index` (0-based): its own TSS with the interrupt stacks `ist` (as the
+/// kernel's: double fault, NMI, machine check, page fault), then the kernel's GDT, segments
+/// and that TSS loaded.
+pub fn load_on_helper(index: usize, ist: [u64; 7]) {
+    assert!(index < MAX_HELPERS);
+    let selector = TSS + 16 * (index as u16 + 1);
+    unsafe {
+        let tss = (&raw mut HELPER_TSS).cast::<TaskStateSegment>().add(index);
+        tss.write(TaskStateSegment {
+            _reserved0: 0,
+            rsp: [0; 3],
+            _reserved1: 0,
+            ist,
+            _reserved2: 0,
+            _reserved3: 0,
+            iomap_base: size_of::<TaskStateSegment>() as u16,
+        });
+        set_tss(selector, tss);
+        load(selector);
+    }
+}
+
+/// Loads the GDT, reloads the segment registers and loads the TSS at `tss`.
+fn load(tss: u16) {
+    unsafe {
+        let gdt = &raw mut GDT;
         let pointer = DescriptorTablePointer {
-            limit: (size_of::<[u64; 7]>() - 1) as u16,
+            limit: (size_of::<[u64; GDT_ENTRIES]>() - 1) as u16,
             base: gdt as u64,
         };
         asm!(
@@ -120,7 +171,7 @@ pub fn init() {
             code = const KERNEL_CODE as u64,
             data = in(reg) KERNEL_DATA,
             zero = in(reg) 0u16,
-            tss = in(reg) TSS,
+            tss = in(reg) tss,
             tmp = out(reg) _,
         );
     }

@@ -61,7 +61,9 @@ COM1. In order it:
   d. sets up the interrupt controller (8259 PIC), the BIOS call
      trampoline, gets the video BIOS's font, and sets up the timer (100
      ticks per second) and the keyboard, and turns interrupts on
-  e. shows the memory map and the disk; picks the disk driver (AHCI or
+  e. shows the memory map; starts the other CPUs (cores) the ACPI MADT
+     lists, unless Shift is held (hardware.txt, "Processors"); shows
+     the disk; picks the disk driver (AHCI or
      ATA if the disk is a SATA or IDE disk the BIOS also sees as the
      boot disk, else BIOS calls) and mounts KFS; takes the USB
      controllers (unless Shift is held or /system/usb.cfg says 'usb

@@ -205,7 +205,26 @@ the keyboard (IRQ 1) and the mouse (IRQ 12) are used. Vectors 0-31 are
 CPU exceptions: in a
 program they end the program, in the kernel they print a register dump
 and stop. Vector 0x80 is the system call; 0x81 is how a task hands the
-processor to the next one. There is no APIC support yet.
+processor to the next one. Device interrupts all go to the first CPU
+through the PICs (the I/O APIC is not used, so BIOS calls keep working);
+the local APIC only wakes the other CPUs (vector 0xf0, below).
+
+Processors
+----------
+Tasks run on the first CPU (core). At boot the system starts the others
+the ACPI MADT lists (up to 32 in all; none if Shift is held): INIT and
+start-up IPIs through the local APIC (xAPIC or x2APIC), with the start-
+up code at 0x5000 taking each into long mode with the kernel's page
+tables. Each gets its own stacks and TSS and then waits (hlt) for work.
+The boot screen's "CPUs:" line says how many work.
+Heavy 3D drawing is shared out to them: a big model's vertices are
+transformed in parts, and its triangles are drawn in bands of rows, each
+CPU taking the next part or band until none is left. Each pixel is drawn
+exactly as one CPU would draw it, so the pictures do not change, only
+the speed. A part that faults on a helper CPU (for example a program's
+page that is not there yet) is given up there and run again on the first
+CPU, where faults are handled as usual. In QEMU 'cargo xtask run' gives
+4 CPUs (-smp 4).
 
 Disks
 -----
@@ -266,8 +285,8 @@ DSDT and writes them to the PM1 control port. 'shutdown -r' restarts
 
 What is NOT supported
 ---------------------
-UEFI booting (and with it UEFI's GOP graphics), multiple processors
-(only the first core runs), the APIC, networking, sound (except the PC
-speaker by hand), USB hubs and USB 1/2-only controllers, NVMe disks
-(read through the BIOS), and graphics cards' own drivers (the screen is
-set up through the VESA BIOS).
+UEFI booting (and with it UEFI's GOP graphics), tasks on more than one
+CPU (the others only help draw), the I/O APIC, networking, sound (except
+the PC speaker by hand), USB hubs and USB 1/2-only controllers, NVMe
+disks (read through the BIOS), and graphics cards' own drivers (the
+screen is set up through the VESA BIOS).

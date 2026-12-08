@@ -156,6 +156,7 @@ pub fn run() {
     test_only("USB keyboard and mouse reports", usb_reports);
     #[cfg(feature = "qemu-test")]
     test_only("USB devices", usb_devices);
+    test_only("the other CPUs share out work", helper_cpus);
     #[cfg(feature = "qemu-test")]
     test_only("keyboard byte survives a BIOS call", key_byte_after_bios_call);
     #[cfg(feature = "qemu-test")]
@@ -2907,4 +2908,53 @@ fn program_windows() {
     assert_eq!(sc(vexwin::SIN, 0x2000), Some(gfx::fixed::sin(0x2000) as i64));
     // an unknown call number is none of this module's
     assert!(!vexwin::is_call(0x2F) && !vexwin::is_call(0x47));
+}
+
+/// `smp::run`: every part runs once; with helper CPUs some run there (QEMU starts with 4), and a
+/// part that faults on a helper is given up there and run again here.
+fn helper_cpus() {
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    let (cpus, listed) = crate::smp::cpus();
+    crate::println!("  ({cpus} of {listed} CPUs work)");
+    // (QEMU runs with -smp 4 unless told otherwise: every CPU listed starts)
+    assert_eq!(cpus, listed.min(crate::gdt::MAX_HELPERS + 1), "the helpers started");
+    let runs: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+    let on_helpers = AtomicUsize::new(0);
+    for _ in 0..20 {
+        crate::smp::run(64, &|i| {
+            runs[i].fetch_add(1, Ordering::Relaxed);
+            if crate::smp::on_helper() {
+                on_helpers.fetch_add(1, Ordering::Relaxed);
+            }
+            // a little work, so the others get parts too
+            for _ in 0..2000 {
+                core::hint::spin_loop();
+            }
+        });
+    }
+    assert!(runs.iter().all(|r| r.load(Ordering::Relaxed) == 20), "each part once per job");
+    if cpus > 1 {
+        assert!(on_helpers.load(Ordering::Relaxed) > 0, "the helpers took parts");
+        // A part that faults on a helper (an unmapped address) runs again on this CPU.
+        let (before, _, _) = crate::smp::given_up();
+        let done_here: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+        crate::smp::run(64, &|i| {
+            if crate::smp::on_helper() {
+                if i % 2 == 0 {
+                    unsafe { core::ptr::read_volatile(0x7FFF_FFFF_F000usize as *const u64) };
+                }
+                for _ in 0..2000 {
+                    core::hint::spin_loop();
+                }
+            } else {
+                done_here[i].fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let (after, vector, _) = crate::smp::given_up();
+        if after > before {
+            assert_eq!(vector, 14, "a page fault");
+        }
+        // every part given up on a helper was run here (and the others once, somewhere)
+        assert!(done_here.iter().filter(|d| d.load(Ordering::Relaxed) > 0).count() as u32 >= after - before);
+    }
 }

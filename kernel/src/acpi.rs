@@ -88,6 +88,34 @@ fn find_table(rsdp: usize, signature: &[u8; 4]) -> Option<usize> {
     })
 }
 
+/// The local APIC ids of the CPUs the MADT lists as enabled (this one among them), or `None`
+/// without a MADT.
+pub fn local_apics() -> Option<alloc::vec::Vec<u32>> {
+    const MADT_ENTRIES: usize = SDT_HEADER_LEN + 8;
+    let madt = find_table(find_rsdp()?, b"APIC")?;
+    let len = read::<u32>(madt + 4) as usize;
+    let mut ids = alloc::vec::Vec::new();
+    let mut off = MADT_ENTRIES;
+    while off + 2 <= len {
+        let (kind, size) = (read::<u8>(madt + off), read::<u8>(madt + off + 1) as usize);
+        if size < 2 || off + size > len {
+            break;
+        }
+        let enabled = |flags: u32| flags & 1 != 0;
+        match kind {
+            // processor local APIC: ACPI id, APIC id, flags
+            0 if size >= 8 && enabled(read(madt + off + 4)) => ids.push(read::<u8>(madt + off + 3) as u32),
+            // processor local x2APIC: reserved, x2APIC id, flags, ACPI id
+            9 if size >= 16 && enabled(read(madt + off + 8)) => ids.push(read::<u32>(madt + off + 4)),
+            _ => {}
+        }
+        off += size;
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Some(ids)
+}
+
 /// Finds the `\_S5` package in AML and returns its first two values (SLP_TYPa, SLP_TYPb).
 pub fn parse_s5(aml: &[u8]) -> Option<(u16, u16)> {
     let pos = aml.windows(4).enumerate().find_map(|(i, w)| {

@@ -120,6 +120,7 @@ fn build(kind: Kind, fresh: bool, size_mib: Option<u64>) -> Result<PathBuf> {
     let nasm = find_tool("NASM", "nasm", &nasm_fallbacks())?;
     let defines = [format!("-DIMAGE_SECTORS={IMAGE_SECTORS}")];
     assemble(&nasm, "bioscall", &defines)?;
+    assemble(&nasm, "apstart", &defines)?;
 
     let kernel_dir = root.join("kernel");
     let mut cmd = cargo(&kernel_dir);
@@ -367,6 +368,10 @@ fn qemu_command(image: &Path, extra: &[String]) -> Result<Command> {
         cmd.arg("-drive").arg(format!("format=raw,file={file}"));
     }
     cmd.args(["-m", "512M", "-no-reboot"]);
+    // Four CPUs (the others help draw), unless the extra arguments say how many.
+    if !extra.iter().any(|a| a == "-smp") {
+        cmd.args(["-smp", "4"]);
+    }
     // The standard VGA with 64 MiB of video memory, so graphics modes up to 4K and beyond fit
     // (`display`), unless the extra arguments choose a display device themselves.
     let display_device = |a: &String| {

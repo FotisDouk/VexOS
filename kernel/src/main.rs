@@ -41,6 +41,7 @@ mod rtc;
 mod selftest;
 mod serial;
 mod shell;
+mod smp;
 mod sync;
 mod task;
 mod theme;
@@ -139,6 +140,7 @@ extern "C" fn kernel_main(boot_info: *const BootInfo) -> ! {
         println!("{label:<14}{start:#x} - {:#x} ({} MiB)", start + size, size / (1024 * 1024));
     }
 
+    println!("CPUs:         {}", smp::init());
     pci::scan();
     println!("Disk:         {}", fs::init(info.boot_drive as u8));
     println!("USB:          {}", usb::init());
@@ -197,6 +199,8 @@ fn start_display() {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    // On a helper CPU: given up there, run again (and reported) on the first CPU.
+    smp::helper_panic();
     let locks = sync::locks_held();
     cpu::cli();
     unsafe { console::force_unlock() };

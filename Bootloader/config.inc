@@ -31,6 +31,9 @@ BOUNCE_SECTORS   equ 64
 ; BIOS call trampoline (bioscall.asm), copied here by the kernel. The request block layout
 ; (BC_*) must match `Block` in kernel/src/bios.rs; BIOSCALL_DATA + 0x40 holds a disk address
 ; packet, and the bounce buffer above carries disk data.
+APSTART_ADDR     equ 0x5000          ; the other CPUs' start-up page (apstart.asm)
+APSTART_PARAMS   equ 0xF00           ; where its parameters start in the page
+
 BIOSCALL_ADDR    equ 0x2000
 BIOSCALL_DATA    equ 0x3000
 BIOSCALL_STACK   equ 0x7000
@@ -70,4 +73,8 @@ BI_SIZE          equ 24
 %endif
 %if BIOSCALL_DATA + 0x50 > VIDEO_BUF || VIDEO_BUF_END > BIOSCALL_STACK - 0x1000
     %error "the video BIOS buffer overlaps the request block or the real-mode stack"
+%endif
+
+%if APSTART_ADDR < VIDEO_BUF_END || APSTART_ADDR + 0x1000 > BIOSCALL_STACK - 0x1000 || APSTART_ADDR & 0xFFF
+    %error "the CPU start-up page must be a free page between the video buffers and the BIOS call stack"
 %endif

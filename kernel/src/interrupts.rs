@@ -271,6 +271,17 @@ pub fn init() {
     }
 }
 
+/// Points `vector` at `handler` (an interrupt gate, kernel only, no interrupt stack).
+pub fn set_gate(vector: u8, handler: u64) {
+    unsafe { (*(&raw mut IDT))[vector as usize] = Gate::new(handler, 0, GATE_INTERRUPT_DPL0) };
+}
+
+/// Loads the IDT on this CPU (a helper CPU: `smp`).
+pub fn load_idt() {
+    let pointer = DescriptorTablePointer { limit: (size_of::<[Gate; 256]>() - 1) as u16, base: &raw const IDT as u64 };
+    unsafe { asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags)) };
+}
+
 // Expected-fault hook, used by the self-tests to check that faults are caught and reported.
 // A test stores the vector it expects in EXPECT_VECTOR and the address to resume at in
 // EXPECT_RESUME, then does the faulting access. The dispatcher records what it caught and
@@ -324,6 +335,10 @@ pub fn take_fatal() -> Option<(u64, usize)> {
 
 /// Returns where `isr_common` continues: the same frame, or another task's after a switch.
 extern "C" fn interrupt_dispatch(frame: &mut InterruptFrame) -> task::Switch {
+    // A helper CPU gives up what it was doing (its caller runs it instead) and starts over.
+    if crate::smp::helper_fault(frame) {
+        return task::Switch { rsp: frame as *mut InterruptFrame as u64, cr3: 0 };
+    }
     let irq_base = pic::IRQ_BASE as u64;
     if (irq_base..irq_base + pic::IRQ_COUNT as u64).contains(&frame.vector) {
         let irq = (frame.vector - irq_base) as u8;
