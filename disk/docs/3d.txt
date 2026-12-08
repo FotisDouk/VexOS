@@ -116,5 +116,6 @@ status row until it is made smaller. Closing a 3D window gives all of it
 back.
 Over a serial terminal a 3D window shows only its status row, as a
 picture cannot be sent there.
-Limits of the renderer: 65,535 vertices and 100,000 triangles in one
-drawing, textures up to 4096 by 4096 pixels.
+Limits of the renderer: 4,194,304 vertices and 4,000,000 triangles in
+one drawing (and the memory for them: 88 bytes per vertex while it
+draws), textures up to 4096 by 4096 pixels.

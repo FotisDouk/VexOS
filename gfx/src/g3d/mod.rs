@@ -42,10 +42,10 @@ pub const NO_CULL: u32 = 1 << 2;
 /// averages the face normals around each vertex.
 pub const NORMALS: u32 = 1 << 3;
 
-/// The most vertices in one mesh.
-pub const MAX_VERTICES: usize = 65_535;
-/// The most indices in one mesh (100,000 triangles).
-pub const MAX_INDICES: usize = 300_000;
+/// The most vertices in one mesh (the scratch memory is 88 bytes each: 369 MiB at most).
+pub const MAX_VERTICES: usize = 4_194_304;
+/// The most indices in one mesh (4,000,000 triangles).
+pub const MAX_INDICES: usize = 12_000_000;
 /// The largest target width or height.
 pub const MAX_TARGET: usize = 16_384;
 /// The largest texture width or height.

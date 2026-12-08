@@ -22,7 +22,7 @@ use gfx::Bitmap;
 /// The window's client: the same size as the 3D Demo's.
 pub const GRID: (usize, usize) = demo3d::GRID;
 /// The most a model file may be.
-pub const MAX_FILE: usize = 16 * 1024 * 1024;
+pub const MAX_FILE: usize = 256 * 1024 * 1024;
 /// The model is drawn three times this size (the parser fits it in a unit box).
 const SCALE: i32 = 3 * ONE;
 /// How far W A S D move the model, in pixels per key.

@@ -114,7 +114,7 @@ unit is used), one directional light plus ambient light, a depth buffer
 of 4 bytes for each pixel, flat, smooth and wireframe triangles and
 textures. It draws into a picture in memory, which the window's layer
 then receives row by row; the same code gives the same picture on every
-computer. One drawing may have up to 65,535 vertices and 100,000
+computer. One drawing may have up to 4,194,304 vertices and 4,000,000
 triangles, and a texture up to 4096 by 4096 pixels.
 
 The keyboard

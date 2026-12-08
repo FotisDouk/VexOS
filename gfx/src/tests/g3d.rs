@@ -294,9 +294,9 @@ fn errors_and_limits() {
     assert_eq!(r.draw_mesh(&mut c, &mesh(&big, None), &Transform::IDENTITY, 0, None), Err(Error::TooManyVertices));
     let many = alloc::vec![0u32; g3d::MAX_INDICES + 1];
     assert_eq!(r.draw_mesh(&mut c, &mesh(&v, Some(&many)), &Transform::IDENTITY, 0, None), Err(Error::TooManyIndices));
-    // the most vertices and indices are fine
-    let max = alloc::vec![Vertex::default(); g3d::MAX_VERTICES];
-    let ind = alloc::vec![g3d::MAX_VERTICES as u32 - 1; g3d::MAX_INDICES];
+    // big meshes are fine (more than the old limits of 65,535 vertices and 100,000 triangles)
+    let max = alloc::vec![Vertex::default(); 200_000];
+    let ind = alloc::vec![199_999u32; 600_000];
     assert_eq!(r.draw_mesh(&mut c, &mesh(&max, Some(&ind)), &Transform::IDENTITY, SMOOTH, None), Ok(0));
     // a trailing partial triangle is ignored
     assert_eq!(r.draw_mesh(&mut c, &mesh(&v, Some(&[0, 1])), &Transform::IDENTITY, 0, None), Ok(0));

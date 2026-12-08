@@ -329,7 +329,10 @@ fn spec_messages() {
     assert_eq!(err("v 0 0 0\nv 1 0 0\n\n\n\n\n\n\n\n\n\nv 0 1e999 0\n"), "line 12: bad number");
     assert_eq!(err("v 0 0 0\n"), "no faces found");
     assert_eq!(err(""), "no faces found");
-    assert_eq!(format!("{}", Error::TooManyTriangles { count: 120_000 }), "120000 triangles is too many (at most 100000)");
+    assert_eq!(
+        format!("{}", Error::TooManyTriangles { count: 4_000_001 }),
+        "4000001 triangles is too many (at most 4000000)"
+    );
     assert_eq!(format!("{}", Error::NoMemory { needed: 5 }), "not enough memory");
 }
 
@@ -408,12 +411,15 @@ fn hundred_thousand_triangles() {
     let src = grid(250, 200);
     let m = ok(&src);
     check(&m);
-    assert_eq!(m.info().triangles, MAX_TRIANGLES);
+    assert_eq!(m.info().triangles, 100_000);
     assert_eq!(m.info().vertices, 251 * 201);
     assert_eq!((m.parts(), m.vertices().len()), (1, 251 * 201));
-    // one more triangle is too many
-    let more = format!("{src}f 1 2 3\n");
-    assert_eq!(err(&more), "100001 triangles is too many (at most 100000)");
+    // more triangles than the limit: one face with MAX_TRIANGLES + 2 corners, on top of one
+    let corners = MAX_TRIANGLES + 2;
+    let face: Vec<&str> = (0..corners).map(|i| ["1", "2", "3"][i % 3]).collect();
+    let more = format!("{TRIANGLE}f {}\n", face.join(" "));
+    let expect = format!("{} triangles is too many (at most {MAX_TRIANGLES})", MAX_TRIANGLES + 1);
+    assert_eq!(err(&more), expect);
     let mut buf = Buf::new(64, 48, 64);
     let mut r = Renderer::new();
     let xf = Transform { rot: Vec3::new(ONE / 10, 0, 0), ..Transform::IDENTITY };
@@ -423,11 +429,12 @@ fn hundred_thousand_triangles() {
 #[test]
 fn too_many_vertices_and_normals() {
     let mut src = String::from(TRIANGLE);
-    src += &"v 0 0 0\n".repeat(crate::obj::MAX_POINTS - 2);
-    assert_eq!(err(&src), "300001 vertices is too many (at most 300000)");
-    let src = format!("{TRIANGLE}{}", "vn 0 0 1\n".repeat(crate::obj::MAX_POINTS + 1));
-    assert_eq!(err(&src), "300001 normals is too many (at most 300000)");
-    assert!(matches!(scan(src.as_bytes()), Err(Error::TooMany { what: What::Normal, count: 300_001 })));
+    let max = crate::obj::MAX_POINTS;
+    src += &"v 0 0 0\n".repeat(max - 2);
+    assert_eq!(err(&src), format!("{} vertices is too many (at most {max})", max + 1));
+    let src = format!("{TRIANGLE}{}", "vn 0 0 1\n".repeat(max + 1));
+    assert_eq!(err(&src), format!("{} normals is too many (at most {max})", max + 1));
+    assert!(matches!(scan(src.as_bytes()), Err(Error::TooMany { what: What::Normal, count }) if count == max + 1));
 }
 
 #[test]

@@ -232,7 +232,7 @@ fraction of a turn, 0x10000 = 360 degrees; no floating point needed)
       +48 position x y z (all 4 bytes), the rest 0. A vertex is x, y, z
       and a colour: 16 bytes, or 28 with a normal x y z. Triangles are
       indices three at a time, counter-clockwise seen from outside.
-      At most 65535 vertices and 300000 indices.
+      At most 4194304 vertices and 12000000 indices.
  0x44 g3d_triangle(handle, vertices, flags) -> 1 drawn, 0 not
       Three vertices of 16 bytes, no model transform.
  0x45 sin(angle)   0x46 cos(angle)   -> 16.16, no window needed

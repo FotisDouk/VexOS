@@ -38,9 +38,11 @@ use crate::g3d::{self, Mesh, Renderer, Transform, Vertex, NORMALS};
 /// The most triangles in a model (`g3d`'s per-draw limit).
 pub const MAX_TRIANGLES: usize = g3d::MAX_INDICES / 3;
 /// The most `v` lines, and the most `vn` lines, in a file.
-pub const MAX_POINTS: usize = 300_000;
-/// The most vertices in one part of a model (`g3d`'s per-draw limit).
-pub const PART_VERTICES: usize = g3d::MAX_VERTICES;
+pub const MAX_POINTS: usize = 4_000_000;
+/// The most vertices in one part of a model (at most `g3d`'s per-draw limit; smaller parts keep
+/// the renderer's scratch memory small, and a part is one draw call).
+pub const PART_VERTICES: usize = 65_535;
+const _: () = assert!(PART_VERTICES <= g3d::MAX_VERTICES);
 /// The colour of a model without vertex colours, until [`Model::set_color`].
 pub const DEFAULT_RGB: u32 = 0xC0C0C0;
 

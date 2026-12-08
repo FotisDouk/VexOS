@@ -17,10 +17,10 @@ cannot be shown is refused with one line and no window opens:
   model: x.obj: no faces found
   model: x.obj: line 12: bad number
   model: x.obj: face on line 40 uses vertex 9000 but there are only 8
-  model: x.obj: 120000 triangles is too many (at most 100000)
-  model: x.obj: 300001 vertices is too many (at most 300000)
+  model: x.obj: 4000001 triangles is too many (at most 4000000)
+  model: x.obj: 4000001 vertices is too many (at most 4000000)
   model: x.obj: not enough memory
-The file may be at most 16 MiB. Three samples are in /models: cube.obj,
+The file may be at most 256 MiB. Three samples are in /models: cube.obj,
 sphere.obj and torus.obj.
 
 The keys
