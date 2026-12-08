@@ -17,8 +17,8 @@
 //!
 //! Everything moves smoothly: the gaze, the lids, the pupil and the glow are springs. The eye
 //! follows a point (the mouse) slowly, blinks slowly and falls asleep when left alone. A click
-//! on the V makes it spark purple, a click on the iris is a poke, a click anywhere else makes it
-//! fond of you, and a double-click sends a pulse it answers as if talking (see [`Eye::click`]).
+//! on the V turns it into a glowing heart for a few seconds, a click on the iris is a poke, and a
+//! double-click sends a pulse it answers as if talking (see [`Eye::click`]).
 //!
 //! The skin is worked out once for a size and colours; each picture only works out the cells
 //! between the lids' folds, and the overlays. Only integers are used and nothing panics.
@@ -53,11 +53,11 @@ pub struct Cell {
 /// Milliseconds between two pictures (60 a second).
 pub const FRAME_MS: u64 = 16;
 /// The iris's flames move out one step this often (between steps only what moved is drawn).
-const FLOW_MS: i64 = 90;
+const FLOW_MS: i64 = 120;
 /// Left alone this long (no pointer movement, no click) it falls asleep.
 pub const SLEEP_AFTER_MS: u64 = 60_000;
 /// How many ways a click can go (see [`Eye::click`]).
-pub const CLICK_KINDS: u32 = 4;
+pub const CLICK_KINDS: u32 = 3;
 /// Two presses this close in time (and place) are a double-click, as on the desktop.
 pub const DOUBLE_MS: u64 = 400;
 
@@ -121,6 +121,14 @@ const HOLLOW: i64 = 450;
 /// The thorns: this many round the eye, growing out of this outline.
 const THORNS: i64 = 18;
 const THORN_BASE: i64 = 1240;
+/// The eyeball is a ball `Geo::rb` across, turned to look: at most this far left or right and
+/// up or down, in 8192ths of a turn (about 48 and 25 degrees).
+const YAW_MAX: i64 = 1100;
+const PITCH_MAX: i64 = 560;
+/// The iris is a cap on the ball, this wide: the sine and cosine of its edge's angle from its
+/// middle (41 degrees).
+const IRIS_SIN: i64 = 656;
+const IRIS_COS: i64 = 755;
 /// The outlines fade from `FADE` and are gone at `END`.
 const FADE: i64 = 1500;
 const END: i64 = 2500;
@@ -136,9 +144,8 @@ const BLINK_CLOSE_MS: i64 = 260;
 const BLINK_HOLD_MS: i64 = 70;
 const BLINK_OPEN_MS: i64 = 470;
 const BLINK_TOTAL_MS: u64 = (BLINK_CLOSE_MS + BLINK_HOLD_MS + BLINK_OPEN_MS) as u64 + 20;
-/// How long a poke's and a fond slow blink's lid movements take.
+/// How long a poke's lid movements take.
 const POKE_MS: u64 = 70 + 520 + 1100 + 20;
-const SOFT_MS: u64 = 650 + 320 + 900 + 20;
 
 // --- numbers ---
 
@@ -214,6 +221,15 @@ fn cos1k(a: i64) -> i64 {
     sin1k(a + 256)
 }
 
+/// Sine and cosine of `a` 8192ths of a turn, in thousandths.
+fn sin8k(a: i64) -> i64 {
+    fixed::sin((a.rem_euclid(8192) * 8) as i32) as i64 * 1000 / 65536
+}
+
+fn cos8k(a: i64) -> i64 {
+    sin8k(a + 2048)
+}
+
 /// Sine of `a` thousandths of a radian, in thousandths (scattering sparks).
 fn sin_milli(a: i64) -> i64 {
     sin1k(a * 1024 / 6283)
@@ -243,6 +259,16 @@ fn atan2(atan: &[u8; 257], y: i64, x: i64) -> i64 {
     a & 1023
 }
 
+/// A heart at (`x`, `y`) thousandths of the iris from its middle: how far outside it (less than
+/// 0 inside). Two round lobes on top and a point below.
+fn heart(x: i64, y: i64) -> i64 {
+    let x = x.abs();
+    let lobe = isqrt((x - 250) * (x - 250) + (y + 200) * (y + 200)) - 290;
+    // the point: the lobes' outer sides down to (0, 640)
+    let side = (x * 840 + (y - 640) * 540) / 999;
+    lobe.min(side.max(-200 - y))
+}
+
 /// A value that eases to a target like a damped spring: smooth, with no jumps in speed.
 /// `x` and `v` are what the rest sees; the state itself is kept a thousand times finer, so a
 /// slow approach does not stall.
@@ -257,12 +283,6 @@ struct Spring {
 impl Spring {
     fn at(x: i64) -> Spring {
         Spring { x, v: 0, xf: x * 1000, vf: 0 }
-    }
-
-    /// Gives it a push of `dv` (thousandths a second).
-    fn kick(&mut self, dv: i64) {
-        self.vf += dv * 1000;
-        self.v = self.vf / 1000;
     }
 
     /// Moves `dt` ms towards `target`; `omega` is the stiffness (per second), `zeta` the damping
@@ -291,7 +311,7 @@ struct Particle {
     vy: i64,
     born: u64,
     life: u64,
-    /// 0 ember, 1 spark, 2 purple spark, 3 heart (`<3`).
+    /// 0 ember, 1 spark, 2 purple spark.
     kind: u8,
 }
 
@@ -319,7 +339,8 @@ struct Geo {
     /// The lids, between the rim and the fold.
     pu: i64,
     pl: i64,
-    ri: i64,
+    /// The ball's radius.
+    rb: i64,
     /// The outlines' height above and below the middle (see `Eye::shape_e`).
     sk_up: i64,
     sk_dn: i64,
@@ -359,6 +380,9 @@ struct Pal {
     /// The eyeball from its darkest (0) to its brightest (63): deep shadow, violet, lavender,
     /// white, so it reads as a lit sphere.
     ball: [u32; 64],
+    /// The heart the V turns into: light purple at the top, red at the point.
+    heart_top: u32,
+    heart_low: u32,
     /// The iris from the middle (0) to its edge (63) at full light.
     iris: [u32; 64],
 }
@@ -369,14 +393,16 @@ struct Frame {
     /// How far open the upper and the lower lid are, 0 to 1000.
     up: i64,
     dn: i64,
-    /// The iris's middle (from the eye's middle), and how much narrower it is looking sideways.
-    icx: i64,
-    icy: i64,
-    stretch: i64,
-    /// `ri` as a multiplier: p * inv_ri >> 20 is p in thousandths of the iris.
-    inv_ri: i64,
-    /// For the sqrt table: r2 * inv_ri2 >> 32 is its index.
-    inv_ri2: i64,
+    /// The ball's middle (from the eye's middle), and how it is turned: the sines and cosines
+    /// of its turn left or right (yaw) and up or down (pitch), in thousandths.
+    bx: i64,
+    by: i64,
+    syaw: i64,
+    cyaw: i64,
+    spit: i64,
+    cpit: i64,
+    /// For the sqrt table: (rb^2 - r^2) * inv_rb2 >> 32 is its index.
+    inv_rb2: i64,
     /// The V, in thousandths of the iris: the top ends at (+-vw, vt), the point at (0, va),
     /// arms vth thick at most; vlen2 is an arm's length squared.
     vw: i64,
@@ -387,10 +413,10 @@ struct Frame {
     flare: i64,
     /// The light the eye throws on the skin, 0 to 1000.
     glow: i64,
-    /// The middle of the window of light on the cornea.
-    spec: (i64, i64),
-    /// The V's purple glow after a click on it, 0 to 1000.
+    /// The V's purple glow after a click on it, and how far it has turned into a heart, 0 to
+    /// 1000.
     spark: i64,
+    heart: i64,
 }
 
 #[derive(Clone)]
@@ -409,6 +435,8 @@ pub struct Eye {
     last_key: [i64; 4],
     last_iris: [i64; 10],
     last_live: (usize, usize, usize, usize),
+    /// Whether the last picture worked out the ball again.
+    ball_drawn: bool,
     /// How close each cell is to the eye's light (0 to 255; 0 between the lids).
     near: Vec<u8>,
     /// The character each cell got last (an index in `GLYPHS` plus one, 0 blank).
@@ -429,22 +457,23 @@ pub struct Eye {
     gaze_y: Spring,
     lid: Spring,
     pupil: Spring,
-    flare: Spring,
     squint: Spring,
     /// 0 to 1000 and falling: what the last click set.
     flinch: i64,
     dilate: i64,
-    /// The V's purple glow, the squint after a poke, and fondness.
+    /// The V's purple glow, the squint after a poke, and how long the V stays a heart (1000 at
+    /// a click on it, falling).
     spark: i64,
     wince: i64,
     fond: i64,
-    /// When a poke or a slow, fond blink began, or `u64::MAX`.
+    /// How far the V has turned into a heart, eased.
+    heart: Spring,
+    /// When a poke began (`u64::MAX`: none), and how open its lids were then, so a new one goes
+    /// on from there instead of starting over.
     poke_at: u64,
-    soft_at: u64,
-    /// The last press (for double-clicks), and a single click elsewhere that waits to see
-    /// whether a second one comes.
+    poke_k0: i64,
+    /// The last press, for double-clicks.
     last_down: (u64, i64, i64),
-    pending: Option<(u64, i64, i64)>,
     /// When a double-click's pulse reaches the iris (`u64::MAX`: none), and the answer: its
     /// seed and the last syllable seen.
     talk_at: u64,
@@ -503,6 +532,7 @@ impl Eye {
             last_key: [-1; 4],
             last_iris: [-1; 10],
             last_live: (0, 0, 0, 0),
+            ball_drawn: false,
             near: Vec::new(),
             pick: Vec::new(),
             dynamic: Vec::new(),
@@ -518,17 +548,16 @@ impl Eye {
             gaze_y: Spring::default(),
             lid: Spring::at(1000),
             pupil: Spring::at(360),
-            flare: Spring::default(),
             squint: Spring::default(),
             flinch: 0,
             dilate: 0,
             spark: 0,
             wince: 0,
             fond: 0,
+            heart: Spring::default(),
             poke_at: u64::MAX,
-            soft_at: u64::MAX,
+            poke_k0: 1000,
             last_down: (u64::MAX, 0, 0),
-            pending: None,
             talk_at: u64::MAX,
             talk_seed: 0,
             talk_seen: -1,
@@ -686,7 +715,7 @@ impl Eye {
             bl,
             pu: bu * 30 / 100,
             pl: bl * 28 / 100,
-            ri: ((bu + bl) * 56 / 100).max(U / 4),
+            rb: (a * 47 / 100).max(U / 2),
             sk_up: bu * 130 / 100,
             sk_dn: bl * 128 / 100,
             c0: usize::MAX,
@@ -797,6 +826,8 @@ impl Eye {
             lid_dark: scale(c.ring, 70),
             rim: mix(c.ring, c.iris, 640),
             ball,
+            heart_top: mix(c.iris, 0xFFFFFF, 480),
+            heart_low: mix(0xFF2050, c.vein, 150),
             iris,
         });
     }
@@ -827,9 +858,9 @@ impl Eye {
             || self.spark > 0
             || self.wince > 0
             || self.fond > 0
+            || self.heart.x > 0
             || self.poke_at != u64::MAX
-            || self.soft_at != u64::MAX
-            || self.pending.is_some()
+
             || self.talk_at != u64::MAX
             || self.ripples.iter().any(|r| r.alive)
             || self.particles.iter().any(|p| p.alive && p.kind != 0)
@@ -852,26 +883,22 @@ impl Eye {
     }
 
     /// A press at (`x`, `y`) in the grid's square units (`x` = column * 1000, `y` = row * 2000).
-    /// What the eye does depends on where: on the V, a purple spark flies off it; on the iris,
-    /// it was poked, so the lids shut tight and open again slowly, squinting; anywhere else, it
-    /// is fond of you: a slow blink with a smile, a wide pupil, hearts. A double-click sends a
-    /// pulse from the pointer, and when it reaches the iris the eye answers in pulses, as if it
-    /// were talking. (A click elsewhere waits `DOUBLE_MS` to see whether it is a double-click.)
+    /// What the eye does depends on where: on the V, it turns into a glowing heart (light purple
+    /// to red) for a few seconds, with purple sparks; on the iris, it was poked, so the lids shut
+    /// tight and open again slowly, squinting; elsewhere, nothing. A double-click anywhere sends
+    /// a pulse from the pointer, and when it reaches the iris the eye answers in pulses, as if
+    /// it were talking.
     pub fn click(&mut self, now_ms: u64, x: i64, y: i64) {
         let (t, lx, ly) = self.last_down;
         if t != u64::MAX && now_ms.saturating_sub(t) <= DOUBLE_MS && (x - lx).abs() < 4000 && (y - ly).abs() < 6000 {
             self.last_down = (u64::MAX, 0, 0);
-            self.pending = None;
-            self.react(3, now_ms, x, y);
+            self.react(2, now_ms, x, y);
             return;
         }
         self.last_down = (now_ms, x, y);
         match self.hit(now_ms, x, y) {
             Some(kind) => self.react(kind, now_ms, x, y),
-            None => {
-                self.wake(now_ms);
-                self.pending = Some((now_ms, x, y));
-            }
+            None => self.wake(now_ms),
         }
     }
 
@@ -889,28 +916,26 @@ impl Eye {
         if ey < meet + (top - meet) * f.up / 1000 || ey > meet + (bottom - meet) * f.dn / 1000 {
             return None;
         }
-        let (p, q) = ((ex - f.icx) * f.stretch / 1000, ey - f.icy);
-        if p * p + q * q >= g.ri * g.ri {
+        let (_, (x, y, z)) = self.on_ball(&f, ex, ey)?;
+        if z <= IRIS_COS {
             return None;
         }
-        let (pn, qn) = ((p * f.inv_ri) >> 20, (q * f.inv_ri) >> 20);
-        match self.vee(&f, pn, qn) {
-            Some(d) if d > 110 => Some(1),
-            _ => Some(0),
-        }
+        let (pn, qn) = (x * 1000 / IRIS_SIN, y * 1000 / IRIS_SIN);
+        Some(if self.pupil(&f, pn, qn) < 110 { 0 } else { 1 })
     }
 
     /// Where the iris's middle is on the grid, in square units.
     fn iris_at(&self) -> (i64, i64) {
         let g = &self.geo;
         let (gx, gy) = (self.gaze_x.x.clamp(-1000, 1000), self.gaze_y.x.clamp(-1000, 1000));
-        let icx = gx * (g.a * 30 / 100) / 1000;
-        let icy = (g.bl - g.bu) / 2 + gy * (g.bu * 22 / 100) / 1000;
-        (Self::square(g.cx + icx), Self::square(g.cy + icy - icx * SLANT / 1000))
+        let f = self.frame(self.last_ms);
+        let _ = (gx, gy);
+        let x = f.bx + g.rb * f.cpit / 1000 * f.syaw / 1000;
+        let y = f.by + g.rb * f.spit / 1000;
+        (Self::square(g.cx + x), Self::square(g.cy + y - x * SLANT / 1000))
     }
 
-    /// What a click does: 0 on the V, 1 on the iris, 2 elsewhere, 3 a double-click (see
-    /// [`Eye::click`]).
+    /// What a click does: 0 on the V, 1 on the iris, 2 a double-click (see [`Eye::click`]).
     fn react(&mut self, kind: u32, now_ms: u64, x: i64, y: i64) {
         self.awake_at = now_ms;
         self.sleep = 0;
@@ -918,7 +943,7 @@ impl Eye {
         match kind {
             0 => {
                 self.spark = 1000;
-                self.flare.kick(1500);
+                self.fond = 1000;
                 for i in 0..16u32 {
                     let a = (self.rand() % 6283) as i64;
                     let sp = 4000 + (self.rand() % 11_000) as i64;
@@ -936,6 +961,7 @@ impl Eye {
                 }
             }
             1 => {
+                self.poke_k0 = self.poke_mult(now_ms);
                 self.poke_at = now_ms;
                 self.blink_from = u64::MAX;
                 self.wince = 1000;
@@ -943,27 +969,6 @@ impl Eye {
                 // it looks down and away from the finger
                 self.snap_until = now_ms + 1200;
                 self.snap_to = (-self.gaze_x.x / 2, 700);
-            }
-            2 => {
-                self.fond = 1000;
-                self.dilate = 1000;
-                self.soft_at = now_ms;
-                self.blink_from = u64::MAX;
-                self.snap_until = now_ms + 1600;
-                self.snap_to = self.look_at(x, y);
-                for i in 0..3u32 {
-                    let r = self.rand();
-                    self.spawn(Particle {
-                        alive: true,
-                        x: x - 1000 + (r % 2000) as i64,
-                        y: y - (i as i64) * 1200,
-                        vx: (r >> 12) as i64 % 1600 - 800,
-                        vy: -(2600 + ((r >> 20) % 1600) as i64),
-                        born: now_ms + i as u64 * 220,
-                        life: 1700 + (r % 700) as u64,
-                        kind: 3,
-                    });
-                }
             }
             _ => {
                 let (ix, iy) = self.iris_at();
@@ -989,9 +994,11 @@ impl Eye {
             return None;
         }
         let mut t = (now_ms - self.talk_at) as i64;
-        for i in 0..7i64 {
+        // two to nine syllables, the last one drawn out
+        let n = 2 + (self.talk_seed % 8) as i64;
+        for i in 0..n {
             let h = hash(self.talk_seed, i as u32, 17);
-            let len = 120 + (h % 170) as i64 + if i == 6 { 160 } else { 0 };
+            let len = 120 + (h % 170) as i64 + if i == n - 1 { 160 } else { 0 };
             let gap = 50 + ((h >> 9) % 150) as i64;
             let loud = 550 + ((h >> 18) % 450) as i64;
             if t < len {
@@ -1021,12 +1028,12 @@ impl Eye {
         let (mut tx, mut ty) = look.map_or((0, 0), |(x, y)| (x.clamp(-1000, 1000), y.clamp(-1000, 1000)));
         // a slow drift, so it is never quite still
         let t = now_ms as i64;
-        tx += (vnoise(11, t * 1000 / 2600, 1 << 30) - 500) * 70 / 500;
-        ty += (vnoise(23, t * 1000 / 3100, 1 << 30) - 500) * 40 / 500;
+        tx += (vnoise(11, t * 1000 / 2600, 1 << 30) - 500) * 35 / 500;
+        ty += (vnoise(23, t * 1000 / 3100, 1 << 30) - 500) * 20 / 500;
         // now and then the eye makes a tiny jump of its own, as a living one does
         if now_ms >= self.sacc_at {
-            self.sacc = ((self.rand() % 160) as i64 - 80, (self.rand() % 100) as i64 - 50);
-            self.sacc_at = now_ms + 1200 + (self.rand() % 2800) as u64;
+            self.sacc = ((self.rand() % 120) as i64 - 60, (self.rand() % 70) as i64 - 35);
+            self.sacc_at = now_ms + 2000 + (self.rand() % 4000) as u64;
         }
         tx += self.sacc.0;
         ty += self.sacc.1;
@@ -1053,16 +1060,6 @@ impl Eye {
         if self.poke_at != u64::MAX && now_ms.saturating_sub(self.poke_at) > POKE_MS {
             self.poke_at = u64::MAX;
         }
-        if self.soft_at != u64::MAX && now_ms.saturating_sub(self.soft_at) > SOFT_MS {
-            self.soft_at = u64::MAX;
-        }
-        // a single click elsewhere, once it is plain no second one is coming
-        if let Some((t, x, y)) = self.pending {
-            if now_ms.saturating_sub(t) > DOUBLE_MS {
-                self.pending = None;
-                self.react(2, now_ms, x, y);
-            }
-        }
         // the answer to a double-click: each syllable sends a wave out of the iris
         match self.talk(now_ms) {
             Some((_, i)) if i != self.talk_seen => {
@@ -1080,7 +1077,11 @@ impl Eye {
         let looking_far = self.gaze_x.x.abs().max(self.gaze_y.x.abs()) / 20;
         let p_target = 360 + breath * 50 / 500 - looking_far + 190 * smooth(self.dilate) / 1000 - 260 * smooth(self.flinch) / 1000;
         self.pupil.step(p_target.clamp(80, 620), 11, 800, dt);
-        self.flare.step(smooth(self.fond) * 30 / 100, 7, 600, dt);
+        // the heart grows out of the V, stays a while, and goes back; no blinking meanwhile
+        self.heart.step(if self.fond > 250 { 1000 } else { 0 }, 9, 1000, dt);
+        if self.fond > 0 {
+            self.next_blink = self.next_blink.max(now_ms + 700);
+        }
         self.squint.step(smooth(self.wince) * 75 / 100, 8, 900, dt);
 
         // the lids: open, slightly lower when looking down, narrowed after a poke, shut asleep
@@ -1157,27 +1158,30 @@ impl Eye {
 
     /// The lid's multiplier from the blink in progress, 0 (shut) to 1000.
     fn blink_mult(&self, now_ms: u64) -> i64 {
-        // close in `close`, stay at `low` for `hold`, open in `open` (ms)
-        let curve = |from: u64, close: i64, hold: i64, open: i64, low: i64| {
-            if from == u64::MAX {
-                return 1000;
-            }
-            let t = now_ms.saturating_sub(from) as i64;
-            let k = if t < close {
-                1000 - smooth(t * 1000 / close)
-            } else if t < close + hold {
-                0
-            } else {
-                smooth((t - close - hold) * 1000 / open)
-            };
-            low + (1000 - low) * k / 1000
-        };
-        let blink = curve(self.blink_from, BLINK_CLOSE_MS, BLINK_HOLD_MS, BLINK_OPEN_MS, 0);
-        // poked: shut at once and tight, then open slowly
-        let poke = curve(self.poke_at, 70, 520, 1100, 0);
-        // fond: a slow blink, nearly shut
-        let soft = curve(self.soft_at, 650, 320, 900, 120);
-        blink * poke / 1000 * soft / 1000
+        let blink = Self::curve(now_ms, self.blink_from, 1000, BLINK_CLOSE_MS, BLINK_HOLD_MS, BLINK_OPEN_MS, 0);
+        blink * self.poke_mult(now_ms) / 1000
+    }
+
+    /// Lids that began to move at `from` from `k0` (1000 open): they close in `close` ms, stay at
+    /// `low` for `hold`, then open in `open`.
+    fn curve(now_ms: u64, from: u64, k0: i64, close: i64, hold: i64, open: i64, low: i64) -> i64 {
+        if from == u64::MAX {
+            return 1000;
+        }
+        let t = now_ms.saturating_sub(from) as i64;
+        if t < close {
+            let k = 1000 - smooth(t * 1000 / close);
+            low + (k0 - low).max(0) * k / 1000
+        } else if t < close + hold {
+            low
+        } else {
+            low + (1000 - low) * smooth((t - close - hold) * 1000 / open) / 1000
+        }
+    }
+
+    /// Poked: the lids shut at once and tight, then open slowly.
+    fn poke_mult(&self, now_ms: u64) -> i64 {
+        Self::curve(now_ms, self.poke_at, self.poke_k0, 70, 520, 1100, 0)
     }
 
     fn frame(&self, now_ms: u64) -> Frame {
@@ -1186,27 +1190,29 @@ impl Eye {
         let lid = (self.lid.x.clamp(0, 1000) * self.blink_mult(now_ms) / 1000 + 4) / 8 * 8;
         let lid = lid.clamp(0, 1000);
         let (gx, gy) = (self.gaze_x.x.clamp(-1000, 1000), self.gaze_y.x.clamp(-1000, 1000));
-        // the iris in steps of a quarter of a sample: a drift smaller than that changes nothing
-        let icx = gx * (g.a * 30 / 100) / 1000 / (U / 4) * (U / 4);
-        let icy = ((g.bl - g.bu) / 2 + gy * (g.bu * 22 / 100) / 1000) / (U / 4) * (U / 4);
-        let ri = g.ri.max(1);
+        // the ball moves a little and turns to look, in small steps: a drift smaller than that
+        // changes nothing
+        let bx = gx * (g.a * 7 / 100) / 1000 / (U / 2) * (U / 2);
+        let by = ((g.bl - g.bu) / 2 + gy * (g.bu * 8 / 100) / 1000) / (U / 2) * (U / 2);
+        let (yaw, pitch) = (gx * YAW_MAX / 1000 / 16 * 16, gy * PITCH_MAX / 1000 / 16 * 16);
+        let rb = g.rb.max(1);
         // talking: the V opens and shuts like a mouth, and the iris pulses
         let talk = self.talk(now_ms).map_or(0, |(l, _)| l);
-        let pupil = (self.pupil.x + talk * 30 / 100).clamp(80, 700) / 6 * 6;
+        let pupil = (self.pupil.x + talk * 30 / 100).clamp(80, 700) / 12 * 12;
         let (vw, vt, va) = (300 + pupil * 22 / 100, -650, 560 + pupil * 10 / 100);
-        let flare = (self.flare.x + talk * 70 / 100).clamp(0, 1500) / 25 * 25;
-        // fond: the lower lid rises in a smile
-        let smile = 1000 - smooth(self.fond) * 40 / 100;
+        let flare = (talk * 70 / 100).clamp(0, 1500) / 25 * 25;
         let t = now_ms as i64;
         Frame {
             t,
             up: lid,
-            dn: ((2 * lid - lid * lid / 1000) * smile / 1000 + 4) / 8 * 8,
-            icx,
-            icy,
-            stretch: 1000 + 280 * gx.abs() / 1000,
-            inv_ri: (1000 << 20) / ri,
-            inv_ri2: ((2048i64 << 32) / (ri * ri).max(1)).max(1),
+            dn: (2 * lid - lid * lid / 1000).clamp(0, 1000),
+            bx,
+            by,
+            syaw: sin8k(yaw),
+            cyaw: cos8k(yaw),
+            spit: sin8k(pitch),
+            cpit: cos8k(pitch),
+            inv_rb2: ((2048i64 << 32) / (rb * rb)).max(1),
             vw,
             vt,
             va,
@@ -1215,8 +1221,8 @@ impl Eye {
             flare,
             // the breathing glow in steps of 1/25
             glow: (520 + tri(t, 4200) * 300 / 1000 + flare * 4 / 10) * lid / 1000 / 40 * 40,
-            spec: (icx * 40 / 100 - ri * 36 / 100, icy * 40 / 100 + (g.bl - g.bu) * 30 / 100 - ri * 40 / 100),
             spark: self.spark / 40 * 40,
+            heart: self.heart.x.clamp(0, 1000) / 40 * 40,
         }
     }
 
@@ -1234,25 +1240,39 @@ impl Eye {
         let Some(pal) = self.pal else { return };
         let f = self.frame(now_ms);
         let g = self.geo;
-        // the iris moves and burns all the time; the rest only changes when the lids, the glow
+        // the ball and the iris move and burn all the time; the rest only changes when the lids
         // or a flare do
-        let key = [f.up, f.dn, f.glow, f.flare];
+        let key = [f.up, f.dn, f.flare, 0];
         let full = key != self.last_key;
         self.last_key = key;
         // and the iris only when it moved, the pupil changed or its flames took a step
-        let iris = [f.t / FLOW_MS, f.icx, f.icy, f.stretch, f.vw, f.vt, f.va, f.vth, f.spec.0, f.spark];
-        let still = !full && iris == self.last_iris;
-        self.last_iris = iris;
+        let iris = [f.t / FLOW_MS, f.bx, f.by, f.syaw, f.spit, f.vw, f.va, f.vth, f.spark, f.heart];
+        // the ball turns at most every other picture (30 a second: plenty for text)
+        let moved = iris != self.last_iris;
+        let wait = !full && moved && self.ball_drawn;
+        let still = !full && (!moved || wait);
+        // the ball neither moved nor turned (only the iris's pulses, the pupil, the V): only
+        // the iris
+        let pulses = !still && !full && iris[1..5] == self.last_iris[1..5];
+        self.ball_drawn = !full && !still;
+        if !wait {
+            self.last_iris = iris;
+        }
         let live = self.live_cells(&f);
         let area = if still {
             (0, 0, 0, 0)
         } else if full {
             (g.c0, g.c1.min(cols), g.r0, g.r1.min(rows))
+        } else if pulses {
+            let x = f.bx + g.rb * f.cpit / 1000 * f.syaw / 1000;
+            self.cells_round(x, f.by + g.rb * f.spit / 1000, g.rb * IRIS_SIN / 1000 * 112 / 100)
         } else {
             let l = self.last_live;
             (live.0.min(l.0), live.1.max(l.1), live.2.min(l.2), live.3.max(l.3))
         };
-        self.last_live = live;
+        if !still {
+            self.last_live = live;
+        }
         for row in area.2..area.3.min(rows) {
             for col in area.0..area.1.min(cols) {
                 let at = row * cols + col;
@@ -1307,14 +1327,19 @@ impl Eye {
         }
     }
 
-    /// The cells the iris and its glints can reach, as (col0, col1, row0, row1).
+    /// The cells the ball and its light can reach, as (col0, col1, row0, row1).
     fn live_cells(&self, f: &Frame) -> (usize, usize, usize, usize) {
+        self.cells_round(f.bx, f.by, self.geo.rb * 125 / 100)
+    }
+
+    /// The cells within `reach` of (`x`, `y`) (from the eye's middle, slanted), as (col0, col1,
+    /// row0, row1).
+    fn cells_round(&self, x: i64, y: i64, reach: i64) -> (usize, usize, usize, usize) {
         let g = &self.geo;
-        let reach = g.ri * 14 / 10;
-        let (x0, x1) = (g.cx + f.icx - reach, g.cx + f.icx + reach);
+        let (x0, x1) = (g.cx + x - reach, g.cx + x + reach);
         let shear = |x: i64| (x - g.cx) * SLANT / 1000;
         let (s0, s1) = (shear(x0).min(shear(x1)), shear(x0).max(shear(x1)));
-        let (y0, y1) = (g.cy + f.icy - reach - s1, g.cy + f.icy + reach - s0);
+        let (y0, y1) = (g.cy + y - reach - s1, g.cy + y + reach - s0);
         let cell = |v: i64, size: i64, n: usize| (v.div_euclid(size).clamp(0, n as i64)) as usize;
         (
             cell(x0, CELL_W, self.cols),
@@ -1519,7 +1544,8 @@ impl Eye {
     fn plate(&self, pal: &Pal, f: &Frame, ex: i64, v: i64, span: i64, upper: bool) -> u32 {
         let _ = ex;
         let rim = U * 3 / 2;
-        let lit = f.glow * 45 / 100 + f.flare / 5;
+        // (the breathing glow comes on top, with the skin's)
+        let lit = 300 + f.flare / 5;
         if v < rim {
             let k = 1000 - v * 1000 / rim;
             let b = if upper { 620 } else { 470 } + k * 250 / 1000 + lit / 4;
@@ -1539,7 +1565,30 @@ impl Eye {
         add(col, scale(pal.c.vein, near * near / 1000 * (120 + lit / 3) / 1000))
     }
 
-    /// The eyeball between the lids, at the lids' lines `yt` and `yb`.
+    /// A point (`ex`, `ey`) on the ball, if it is on it: the ball's normal there as the screen
+    /// sees it (x right, y down, z out; thousandths), and the same point in the ball's own frame,
+    /// turned with it, where the iris's middle is (0, 0, 1000).
+    #[allow(clippy::type_complexity)]
+    fn on_ball(&self, f: &Frame, ex: i64, ey: i64) -> Option<((i64, i64, i64), (i64, i64, i64))> {
+        let rb = self.geo.rb.max(1);
+        let (x, y) = (ex - f.bx, ey - f.by);
+        let r2 = x * x + y * y;
+        if r2 >= rb * rb {
+            return None;
+        }
+        let idx = (((rb * rb - r2) as i128 * f.inv_rb2 as i128) >> 32).clamp(0, 4096) as usize;
+        let nz = self.roots.get(idx).map_or(0, |&r| r as i64);
+        let (nx, ny) = (x * 1000 / rb, y * 1000 / rb);
+        // undo the turn: the yaw, then the pitch
+        let x1 = (nx * f.cyaw - nz * f.syaw) / 1000;
+        let z1 = (nx * f.syaw + nz * f.cyaw) / 1000;
+        let y2 = (ny * f.cpit - z1 * f.spit) / 1000;
+        let z2 = (ny * f.spit + z1 * f.cpit) / 1000;
+        Some(((nx, ny, nz), (x1, y2, z2)))
+    }
+
+    /// The eye between the lids, at the lids' lines `yt` and `yb`: the ball in the middle,
+    /// turned to look, with the iris and the V on it, in a dark socket.
     fn ball(&self, pal: &Pal, f: &Frame, k: &Column, ey: i64, yt: i64, yb: i64) -> u32 {
         let g = &self.geo;
         let ex = k.ex as i64;
@@ -1548,45 +1597,79 @@ impl Eye {
         let sh_up = smooth(du * 1000 / (g.bu * 48 / 100).max(1));
         let sh_dn = smooth(dl * 1000 / (g.bl * 24 / 100).max(1));
         let occl = (90 + 910 * sh_up / 1000) * (560 + 440 * sh_dn / 1000) / 1000;
-        let p = (ex - f.icx) * f.stretch / 1000;
-        let q = ey - f.icy;
-        let idx = (((p * p + q * q) as i128 * f.inv_ri2 as i128) >> 32).clamp(0, 4097) as usize;
-        let s = self.roots.get(idx).map_or(1500, |&r| r as i64);
-        // the iris lies on the ball, so it is lit like it, a little less
-        let d = self.sphere(ex, ey);
-        let base = if s < 1000 { scale(self.iris(pal, f, p, q, s), 640 + d * 360 / 1000) } else { self.sclera(pal, d, s) };
-        let mut rgb = scale(base, occl);
+        let mut rgb = match self.on_ball(f, ex, ey) {
+            None => {
+                // the socket round the ball, dark, lit a little by it
+                let (x, y) = (ex - f.bx, ey - f.by);
+                let out = isqrt(x * x + y * y) - g.rb;
+                let near = smooth(1000 - out * 1000 / (g.rb * 40 / 100).max(1));
+                scale(add(scale(pal.ball[0], 450), scale(pal.c.vein, near * near / 1000 * 30 / 100)), occl)
+            }
+            Some(((nx, ny, nz), (x, y, z))) => {
+                let d = Self::light(nx, ny, nz);
+                let mut base = None;
+                if z > IRIS_COS - 8 {
+                    let (pn, qn) = (x * 1000 / IRIS_SIN, y * 1000 / IRIS_SIN);
+                    let i = ((pn * pn + qn * qn) * 2048 / 1_000_000).clamp(0, 4096) as usize;
+                    let s = self.roots.get(i).map_or(1000, |&r| r as i64);
+                    if s < 1000 {
+                        // the iris is lit like the ball, a little less
+                        let lit = 640 + d * 360 / 1000;
+                        // a heart glows of itself
+                        let lit = lit + (1000 - lit) * f.heart / 1000;
+                        base = Some(scale(self.iris(pal, f, pn, qn, s), lit));
+                    }
+                }
+                let base = base.unwrap_or_else(|| self.sclera(pal, d, x, y, z));
+                // the ball's edge glows
+                let edge = (1000 - nz).max(0);
+                let rim = edge * edge / 1000 * edge / 1000;
+                let col = scale(add(base, scale(pal.c.vein, rim * 45 / 100)), occl);
+                self.glints(pal, f, ex, ey, col)
+            }
+        };
         // the wet line along the lower lid catches the light
         let wet = U * 2;
         if dl < wet {
             let w = 1000 - dl * 1000 / wet;
             rgb = add(rgb, scale(pal.rim, w * w / 1000 * 70 / 100));
         }
-        self.glints(pal, f, ex, ey, rgb)
+        rgb
     }
 
-    /// The iris at (`p`, `q`) from its middle, `s` thousandths of its radius out.
-    fn iris(&self, pal: &Pal, f: &Frame, p: i64, q: i64, s: i64) -> u32 {
-        let (pn, qn) = ((p * f.inv_ri) >> 20, (q * f.inv_ri) >> 20);
+    /// The iris at (`pn`, `qn`) thousandths of its radius from its middle, `s` out.
+    fn iris(&self, pal: &Pal, f: &Frame, pn: i64, qn: i64, s: i64) -> u32 {
         let purple = mix(pal.c.vein, pal.c.iris, 450);
-        let rim = match self.vee(f, pn, qn) {
-            None => return mix(pal.c.pupil, purple, f.spark * 45 / 100),
-            Some(d) => d,
-        };
+        let rim = self.pupil(f, pn, qn);
+        if rim < 0 {
+            let dark = mix(pal.c.pupil, purple, f.spark * 45 / 100);
+            if f.heart == 0 {
+                return dark;
+            }
+            // the heart: light purple at the top to red at the point, brightest inside
+            let k = ((qn + 490) * 1000 / 1130).clamp(0, 1000);
+            let fill = mix(pal.heart_top, pal.heart_low, k);
+            let fill = add(fill, scale(pal.white, (-rim).min(200) * 250 / 200 * (1000 - k) / 1000));
+            return mix(dark, fill, f.heart);
+        }
         let a = atan2(&self.atan, qn, pn);
         let si = (s * 64 / 1000).clamp(0, 63);
         let ai = (a >> 2) & 255;
         let fib = self.iris_tex[(ai * 64 + si) as usize] as i64 * 1000 / 255;
-        // flames: brightness that runs outward along the fibres
+        // pulses of light that run outward
         let phase = (s * 48 / 1000 - f.t / FLOW_MS).rem_euclid(32);
         let flame = self.flow_tex[(ai * 32 + phase) as usize] as i64 * 1000 / 255;
         let mut b = (300 + fib * 750 / 1000) * (780 + flame * 420 / 1000) / 1000;
         let mut col = pal.iris[si as usize];
-        // the rim of the V burns white-hot; a click on it lights a wide purple glow round it
-        let reach = 190 + f.spark * 300 / 1000;
+        // the rim of the V burns white-hot (pink round a heart); a click on it lights a wide
+        // purple glow round it
+        let reach = (190 + f.spark * 300 / 1000) * (1000 - f.heart * 45 / 100) / 1000;
+        // round a heart the iris dims, so the heart stands out
+        b = b * (1000 - f.heart * 40 / 100) / 1000;
         if rim < reach {
             let glow = smooth(1000 - rim * 1000 / reach);
-            let hot = mix(if rim < 60 { pal.white } else { pal.hot }, add(purple, scale(pal.white, 200)), f.spark * 85 / 100);
+            let hot = mix(if rim < 60 { pal.white } else { pal.hot }, mix(pal.heart_top, pal.heart_low, 500), f.heart * 60 / 100);
+            let hot = mix(hot, add(purple, scale(pal.white, 200)), f.spark * 85 / 100);
             col = mix(col, hot, glow * 85 / 100);
             b += (1100 - b) * glow / 1000;
         }
@@ -1598,9 +1681,19 @@ impl Eye {
         scale(col, b.clamp(0, 1000))
     }
 
-    /// The V pupil at (`pn`, `qn`) thousandths of the iris from its middle: `None` inside it,
-    /// else how far outside (thousandths of the iris; far away is just large).
-    fn vee(&self, f: &Frame, pn: i64, qn: i64) -> Option<i64> {
+    /// The pupil's edge: how far (`pn`, `qn`) is outside it, in thousandths of the iris (less
+    /// than 0 inside; far away is just large): the V, turned into a heart as far as `f.heart`.
+    fn pupil(&self, f: &Frame, pn: i64, qn: i64) -> i64 {
+        let v = self.vee(f, pn, qn);
+        if f.heart == 0 {
+            return v;
+        }
+        v + (heart(pn, qn) - v) * f.heart / 1000
+    }
+
+    /// The V pupil at (`pn`, `qn`) thousandths of the iris from its middle: how far outside it
+    /// (less than 0 inside; thousandths of the iris; far away is just large).
+    fn vee(&self, f: &Frame, pn: i64, qn: i64) -> i64 {
         let x = pn.abs();
         // an arm from its top end (vw, vt) to the point (0, va), pointed at the top
         let (ax, ay) = (-f.vw, f.va - f.vt);
@@ -1609,56 +1702,69 @@ impl Eye {
         let (nx, ny) = (x - (f.vw + ax * t / 1000), qn - (f.vt + ay * t / 1000));
         let d2 = nx * nx + ny * ny;
         let th = f.vth * smooth(t * 1700 / 1000) / 1000;
-        if d2 <= th * th {
-            return None;
-        }
         if d2 > (th + 400) * (th + 400) {
-            return Some(400);
+            return 400;
         }
-        Some(isqrt(d2) - th)
+        isqrt(d2) - th
     }
 
-    /// The eyeball's light at (`ex`, `ey`), 0 to 1000: a sphere a little wider than the
-    /// opening, lit from the upper left and in front, with a sheen where the light is mirrored.
-    fn sphere(&self, ex: i64, ey: i64) -> i64 {
-        let r = (self.geo.a * 106 / 100).max(1);
-        let (nx, ny) = (ex * 1000 / r, ey * 1000 / r);
-        let nz = isqrt((1_000_000 - nx * nx - ny * ny).max(0));
+    /// The ball's light where its normal is (`nx`, `ny`, `nz`), 0 to 1000: lit from the upper
+    /// left and in front, with a sheen where the light is mirrored (which stays put as it turns).
+    fn light(nx: i64, ny: i64, nz: i64) -> i64 {
         let diffuse = ((nx * -420 + ny * -480 + nz * 770) / 1000).max(0);
         // half-way between the light and the eye looking at it
         let h = (nx * -223 + ny * -255 + nz * 941) / 1000;
-        let sheen = (h - 935).max(0) * 1000 / 65;
-        (120 + diffuse * 820 / 1000 + sheen * sheen / 1000 * 30 / 100).min(1000)
+        let sheen = (h - 925).max(0) * 1000 / 75;
+        (90 + diffuse * 850 / 1000 + sheen * sheen / 1000 * 35 / 100).min(1000)
     }
 
-    /// The white of the eye, with the sphere's light `d`: shaded like a ball, lit round the iris.
-    fn sclera(&self, pal: &Pal, d: i64, s: i64) -> u32 {
-        let col = pal.ball[(d * 63 / 1000).clamp(0, 63) as usize];
+    /// The white of the ball with light `d`, at (`x`, `y`, `z`) in its own frame: shaded like a
+    /// ball, with rings round the iris and lines out from it that turn with it, lit round the
+    /// iris.
+    fn sclera(&self, pal: &Pal, d: i64, x: i64, y: i64, z: i64) -> u32 {
+        let mut col = pal.ball[(d * 63 / 1000).clamp(0, 63) as usize];
+        let w = 24;
+        let mut line = 0;
+        for ring in [560, 280, 0] {
+            line = line.max(1000 - (z - ring).abs() * 1000 / w);
+        }
+        if z < IRIS_COS - 40 && z > -500 {
+            let th = atan2(&self.atan, y, x);
+            let slot = (th * 12 * 1000 / 1024).rem_euclid(1000);
+            let off = slot.min(1000 - slot) * 6283 / 12_000 * isqrt(x * x + y * y) / 1000;
+            line = line.max(1000 - off * 1000 / w);
+        }
+        if line > 0 {
+            col = mix(col, scale(col, 380), line * 75 / 100);
+            col = add(col, scale(pal.c.vein, line * 14 / 100));
+        }
         // the iris's light spills round it
-        if s < 1300 {
-            let k = (1300 - s) * 1000 / 300;
-            return add(col, scale(pal.c.vein, k * k / 1000 * 22 / 100));
+        let spill = z - (IRIS_COS - 220);
+        if spill > 0 {
+            let k = spill * 1000 / 220;
+            col = add(col, scale(pal.c.vein, k * k / 1000 * 24 / 100));
         }
         col
     }
 
-    /// The window of light on the cornea and a small round glint, over `rgb`.
+    /// The light mirrored on the ball (a sharp diamond, and a small one from the other side),
+    /// which stays put while the ball turns under it, over `rgb`.
     fn glints(&self, pal: &Pal, f: &Frame, ex: i64, ey: i64, rgb: u32) -> u32 {
-        let ri = self.geo.ri;
-        let (sx, sy) = f.spec;
+        let rb = self.geo.rb;
+        let (sx, sy) = (f.bx - rb * 223 / 1000, f.by - rb * 255 / 1000);
         let (dx, dy) = ((ex - sx).abs(), (ey - sy).abs());
-        let (hw, hh) = ((ri * 17 / 100).max(1), (ri * 12 / 100).max(1));
+        let (hw, hh) = ((rb * 11 / 100).max(1), (rb * 8 / 100).max(1));
         let mut k = 0;
         if dx < hw * 2 && dy < hh * 2 {
             // a long, sharp diamond
             let n = dx * 1000 / (hw * 2) + dy * 1000 / hh;
             k = ((1000 - n) * 4).clamp(0, 1000);
         }
-        let (tx, ty) = ((ex - (sx + ri * 62 / 100)).abs(), (ey - (sy + ri * 52 / 100)).abs());
-        let r = (ri * 6 / 100).max(1);
+        let (tx, ty) = ((ex - (f.bx + rb * 42 / 100)).abs(), (ey - (f.by + rb * 38 / 100)).abs());
+        let r = (rb * 4 / 100).max(1);
         if tx < r * 2 && ty < r * 2 {
             let k2 = ((1000 - tx * 1000 / (r * 2) - ty * 1000 / r) * 3).clamp(0, 1000);
-            k = k.max(k2 * 75 / 100);
+            k = k.max(k2 * 60 / 100);
         }
         if k > 0 {
             mix(rgb, pal.white, k)
@@ -1809,14 +1915,7 @@ impl Eye {
             if now_ms < p.born {
                 continue;
             }
-            let (ch, fg) = if p.kind == 3 {
-                // a heart: `<3`, two cells
-                let fg = scale(mix(c.vein, pal.white, left * 30 / 100), 300 + left * 700 / 1000);
-                if let Some(cell) = self.next.get_mut((row * cols + col + 1) as usize).filter(|_| col + 1 < cols) {
-                    *cell = Cell { ch: b'3', fg, bg: cell.bg };
-                }
-                (b'<', fg)
-            } else if p.kind == 2 {
+            let (ch, fg) = if p.kind == 2 {
                 let purple = mix(c.vein, c.iris, 450);
                 (if left > 600 { b'*' } else if left > 300 { b'+' } else { b'.' }, mix(purple, pal.white, left * 55 / 100))
             } else if p.kind == 1 {
@@ -1925,18 +2024,21 @@ mod tests {
         run(&mut e, 0, 2500, Some((0, 0)));
         // the V: inside, two arms near the top and one point at the bottom
         let f = e.frame(2500);
-        assert!(e.vee(&f, f.vw * 9 / 10, f.vt + (f.va - f.vt) / 10).is_none(), "the top of an arm");
-        assert!(e.vee(&f, -f.vw * 6 / 10, f.vt + (f.va - f.vt) * 4 / 10).is_none(), "the other arm");
-        assert!(e.vee(&f, 0, f.vt + 60).is_some(), "the gap between the arms");
-        assert!(e.vee(&f, 0, f.va - 30).is_none(), "the point");
-        assert!(e.vee(&f, f.vw + 200, 0).is_some(), "outside");
+        assert!(e.vee(&f, f.vw * 9 / 10, f.vt + (f.va - f.vt) / 10) < 0, "the top of an arm");
+        assert!(e.vee(&f, -f.vw * 6 / 10, f.vt + (f.va - f.vt) * 4 / 10) < 0, "the other arm");
+        assert!(e.vee(&f, 0, f.vt + 60) > 0, "the gap between the arms");
+        assert!(e.vee(&f, 0, f.va - 30) < 0, "the point");
+        assert!(e.vee(&f, f.vw + 200, 0) > 0, "outside");
+        // a heart: the lobes and the point inside, the dip between the lobes and the sides out
+        assert!(heart(250, -200) < 0 && heart(-250, -200) < 0 && heart(0, 600) < 0);
+        assert!(heart(0, -420) > 0 && heart(600, 300) > 0 && heart(0, 700) > 0);
         // and it shows: rows of the iris with two dark gaps near the top, one near the bottom
-        let (cx, cy) = (e.cols / 2, (e.geo.cy + f.icy) as usize / CELL_H as usize);
+        let (cx, cy) = (e.cols / 2, (e.geo.cy + f.by) as usize / CELL_H as usize);
         let gaps = |row: usize| {
             let line: Vec<bool> = (cx - 14..cx + 14).map(|c| e.cell(c, row).ch <= b' ').collect();
             line.windows(2).filter(|w| w[1] && !w[0]).count()
         };
-        let r = (e.geo.ri / CELL_H) as usize;
+        let r = (e.geo.rb * IRIS_SIN / 1000 / CELL_H) as usize;
         assert!((cy - r / 2..cy).any(|row| gaps(row) >= 2), "two arms");
         assert!((cy + r / 4..cy + r * 3 / 4).any(|row| gaps(row) == 1), "one point");
     }
@@ -2054,11 +2156,15 @@ mod tests {
         let [Some(v), Some(iris), Some(away)] = found else { panic!("{found:?}") };
         let (ix, iy) = e.iris_at();
         assert!(e.hit(t, ix, iy).is_some(), "the iris is where it says");
-        // the V sparks, the iris is poked (the lids shut), elsewhere waits, then is fond
+        // the V turns into a heart and the eye stays open, the iris is poked (the lids shut),
+        // elsewhere nothing happens
         let mut e1 = e.clone();
         e1.click(t, v.0, v.1);
         assert_eq!(e1.last_click, 0);
         assert!(e1.spark > 0);
+        run(&mut e1, t, t + 700, None);
+        assert!(e1.frame(t + 700).heart > 600, "a heart");
+        assert!((t..t + 3000).step_by(50).all(|tt| e1.blink_mult(tt) == 1000), "the eye stays open");
         let mut e2 = e.clone();
         e2.click(t, iris.0, iris.1);
         assert_eq!(e2.last_click, 1);
@@ -2066,16 +2172,14 @@ mod tests {
         assert!(e2.frame(t + 150).up < 100, "poked: the lids are shut");
         let mut e3 = e.clone();
         e3.click(t, away.0, away.1);
-        assert!(e3.pending.is_some() && e3.fond == 0, "it waits for a second press");
         run(&mut e3, t, t + DOUBLE_MS + 100, None);
-        assert_eq!(e3.last_click, 2);
-        assert!(e3.fond > 0 && e3.particles.iter().any(|p| p.alive && p.kind == 3), "hearts");
+        assert_eq!(e3.last_click, CLICK_KINDS, "nothing");
         // a double-click: a pulse runs to the iris, which answers in waves of its own
         let mut e4 = e.clone();
         e4.click(t, away.0, away.1);
         e4.click(t + 200, away.0, away.1);
-        assert_eq!(e4.last_click, 3);
-        assert!(e4.pending.is_none() && e4.talk_at > t);
+        assert_eq!(e4.last_click, 2);
+        assert!(e4.talk_at > t);
         let arrive = e4.talk_at;
         let waves = |e: &Eye| e.ripples.iter().filter(|r| r.alive).count();
         run(&mut e4, t + 200, arrive.saturating_sub(20).max(t + 200), None);
@@ -2090,6 +2194,36 @@ mod tests {
         }
         assert!(louder, "the V opens as it talks");
         assert!(e4.talk_seen >= 3, "several syllables");
+    }
+
+    #[test]
+    fn a_new_poke_goes_on_from_where_the_lids_are_and_talk_varies() {
+        let mut e = Eye::new(3);
+        e.resize(160, 50);
+        let t = run(&mut e, 0, 800, None);
+        let (ix, iy) = e.iris_at();
+        e.react(1, t, ix, iy);
+        // poked again while the lids open: they never jump open, they shut from there
+        for at in [t + 300, t + 900, t + 1300] {
+            run(&mut e, at - 200, at, None);
+            let before = e.blink_mult(at);
+            e.react(1, at, ix, iy);
+            let mut last = before;
+            for dt in (FRAME_MS..200).step_by(FRAME_MS as usize) {
+                let now = e.blink_mult(at + dt);
+                assert!(now <= last + 2, "poke at {at}: {now} after {last}");
+                last = now;
+            }
+        }
+        // and talking says a different number of things each time
+        let counts: Vec<i64> = (0..40u32)
+            .map(|seed| {
+                e.talk_seed = seed.wrapping_mul(2_654_435_761);
+                e.talk_at = 0;
+                (0..6000).step_by(10).filter_map(|t| e.talk(t)).map(|(_, i)| i).max().unwrap_or(0) + 1
+            })
+            .collect();
+        assert!(counts.iter().min() != counts.iter().max(), "{counts:?}");
     }
 
     #[test]
@@ -2224,8 +2358,7 @@ mod tests {
         for kind in 0..CLICK_KINDS {
             let t0 = run(&mut e, t + kind as u64 * 5000, t + kind as u64 * 5000 + 3000, Some((0, 0)));
             e.react(kind, t0, 160_000, 40_000);
-            let wait = [250, 150, 900, 0][kind as usize];
-            let wait = if kind == 3 { e.talk_at - t0 + 300 } else { wait };
+            let wait = if kind == 2 { e.talk_at - t0 + 300 } else { [900, 150][kind as usize] };
             run(&mut e, t0, t0 + wait, Some((0, 0)));
             save(&e, &std::format!("5-click{kind}"));
         }
