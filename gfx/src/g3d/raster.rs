@@ -98,8 +98,9 @@ impl Lerp {
 }
 
 /// Fills a triangle of either winding. Returns whether it covered any pixel centre. `depth`, if
-/// given, has `canvas.width()` entries per row.
-pub(crate) fn fill(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, tri: &[Rv; 3], tex: Option<&Texture>) -> bool {
+/// given, has `canvas.width()` entries per row. The canvas (and the depth buffer) may be a band
+/// of the picture: its rows are the picture's rows from `top` on.
+pub(crate) fn fill(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, tri: &[Rv; 3], tex: Option<&Texture>, top: i64) -> bool {
     let (w, h) = (canvas.width() as i64, canvas.height() as i64);
     if w == 0 || h == 0 {
         return false;
@@ -128,8 +129,8 @@ pub(crate) fn fill(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, tri: &[Rv
     let max_y = v.iter().map(|p| p.y as i64).max().unwrap_or(0);
     let x_lo = ceil_div(min_x - 8, 16).max(0);
     let x_hi = (max_x - 8).div_euclid(16).min(w - 1);
-    let y_lo = ceil_div(min_y - 8, 16).max(0);
-    let y_hi = (max_y - 8).div_euclid(16).min(h - 1);
+    let y_lo = ceil_div(min_y - 8, 16).max(top);
+    let y_hi = (max_y - 8).div_euclid(16).min(top + h - 1);
     if x_lo > x_hi || y_lo > y_hi {
         return false;
     }
@@ -217,11 +218,11 @@ pub(crate) fn fill(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, tri: &[Rv
                 *l = Lerp::new(at(&la, cs), at(&lb, cs), n);
             }
         }
-        let row_start = y as usize * pitch;
+        let row_start = (y - top) as usize * pitch;
         let Some(row) = pixels.get_mut(row_start + lo as usize..row_start + hi as usize + 1) else { continue };
         let mut drow = match depth.as_deref_mut() {
             Some(d) => {
-                let ds = y as usize * wu;
+                let ds = (y - top) as usize * wu;
                 match d.get_mut(ds + lo as usize..ds + hi as usize + 1) {
                     Some(r) => Some(r),
                     None => continue,
@@ -311,10 +312,11 @@ pub(crate) fn fill(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, tri: &[Rv
 }
 
 /// A line between the pixels that hold `a` and `b`, both ends included, with depth and colour
-/// stepped along it. Only the part on the canvas is walked.
-pub(crate) fn line(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, a: &Rv, b: &Rv) {
-    let (w, h) = (canvas.width() as i64, canvas.height() as i64);
-    if w == 0 || h == 0 {
+/// stepped along it. Only the part on the picture (`height` rows) is walked, and only the rows
+/// of the canvas drawn: a band of the picture from row `top` on, or all of it.
+pub(crate) fn line(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, a: &Rv, b: &Rv, top: i64, height: usize) {
+    let (w, h, rows) = (canvas.width() as i64, height as i64, canvas.height() as i64);
+    if w == 0 || h == 0 || rows == 0 {
         return;
     }
     let px = |v: i32| (v.clamp(-COORD_MAX, COORD_MAX) >> 4) as i64;
@@ -352,7 +354,8 @@ pub(crate) fn line(canvas: &mut Canvas, mut depth: Option<&mut [i32]>, a: &Rv, b
         let m = m0 + sm * i;
         let o = if n == 0 { b0 } else { b0 + (2 * db * i + n).div_euclid(2 * n) };
         let (x, y) = if x_major { (m, o) } else { (o, m) };
-        if (0..w).contains(&x) && (0..h).contains(&y) {
+        if (0..w).contains(&x) && (top..top + rows).contains(&y) {
+            let y = y - top;
             let zv = z.get() as i32;
             let pass = match depth.as_deref_mut() {
                 Some(d) => match d.get_mut(y as usize * wu + x as usize) {

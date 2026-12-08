@@ -28,6 +28,7 @@ use crate::canvas::{Canvas, View};
 use crate::fixed::{cos, sin, unit, Vec3, ONE};
 use alloc::vec::Vec;
 use clip::{Cv, Poly, Proj, LIMIT};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use raster::{Rv, UV_MAX};
 
 pub use raster::DEPTH_MAX;
@@ -228,6 +229,45 @@ struct Xv {
     r: Rv,
 }
 
+/// Runs `job(i)` for every `i` in `0..n`, perhaps on several CPUs at once, and returns when all
+/// have run. Each `i` runs once, on one CPU at a time.
+pub type ParallelFor = fn(usize, &(dyn Fn(usize) + Sync));
+
+static PARALLEL: AtomicUsize = AtomicUsize::new(0);
+static CPUS: AtomicUsize = AtomicUsize::new(1);
+
+/// Lets every renderer draw big meshes on `cpus` CPUs through `run` (the vertices in parts, the
+/// triangles in bands of rows: the pictures stay exactly the same). Fewer than 2 CPUs: one.
+pub fn set_parallel(cpus: usize, run: ParallelFor) {
+    PARALLEL.store(run as usize, Ordering::Release);
+    CPUS.store(cpus, Ordering::Release);
+}
+
+fn parallel() -> Option<(usize, ParallelFor)> {
+    let cpus = CPUS.load(Ordering::Acquire);
+    let run = PARALLEL.load(Ordering::Acquire);
+    // (`run` was stored from a `ParallelFor`.)
+    (cpus > 1 && run != 0).then(|| (cpus, unsafe { core::mem::transmute::<usize, ParallelFor>(run) }))
+}
+
+/// The most bands (and vertex parts) a mesh is cut into, the fewest rows in a band, and the
+/// fewest triangles and vertices worth sharing out.
+const MAX_BANDS: usize = 64;
+const MIN_BAND_ROWS: usize = 8;
+const MIN_PARALLEL_TRIANGLES: usize = 16;
+const MIN_PARALLEL_VERTICES: usize = 4096;
+
+/// A pointer that bands and parts share: each writes only its own entries through it.
+struct Shared<T>(*mut T);
+
+unsafe impl<T> Sync for Shared<T> {}
+
+impl<T> Shared<T> {
+    fn get(&self) -> *mut T {
+        self.0
+    }
+}
+
 /// The scratch memory [`Renderer::draw_mesh`] keeps per mesh vertex (for memory checks such as
 /// the `.obj` parser's).
 pub(crate) const SCRATCH_PER_VERTEX: usize = core::mem::size_of::<Xv>();
@@ -356,9 +396,22 @@ impl Ctx<'_> {
     }
 
     /// Draws one transformed triangle; true unless it was culled, clipped away or degenerate.
-    fn triangle(&self, canvas: &mut Canvas, mut depth: Option<&mut [i32]>, t: [&Xv; 3]) -> bool {
+    fn triangle(&self, canvas: &mut Canvas, depth: Option<&mut [i32]>, t: [&Xv; 3]) -> bool {
+        let height = canvas.height();
+        match self.setup(t) {
+            Some(poly) => {
+                self.raster(canvas, depth, &poly, 0, height);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The screen polygon of a transformed triangle (lit, clipped, facing checked), or `None` if
+    /// it was culled, clipped away or degenerate.
+    fn setup(&self, t: [&Xv; 3]) -> Option<ScreenPoly> {
         if t[0].oc & t[1].oc & t[2].oc != 0 {
-            return false;
+            return None;
         }
         let mut cv = [t[0].p, t[1].p, t[2].p];
         // Flat: one colour for the face, from its normal (front and back: back faces drawn with
@@ -398,7 +451,7 @@ impl Ctx<'_> {
             let mut poly = Poly::new(cv[0], cv[1], cv[2]);
             self.proj.clip(&mut poly, t[0].oc | t[1].oc | t[2].oc);
             if poly.n < 3 {
-                return false;
+                return None;
             }
             for k in 0..poly.n {
                 rv[k] = self.proj.project(&poly.v[k]);
@@ -413,12 +466,12 @@ impl Ctx<'_> {
             area += a.x as i64 * b.y as i64 - b.x as i64 * a.y as i64;
         }
         if area == 0 {
-            return false;
+            return None;
         }
         let front = (area < 0) != self.mirror;
         if !front {
             if self.flags & NO_CULL == 0 {
-                return false;
+                return None;
             }
             if let Some(c) = back_c {
                 for p in &mut rv[..n] {
@@ -426,19 +479,42 @@ impl Ctx<'_> {
                 }
             }
         }
+        Some(ScreenPoly { rv, edges, n })
+    }
+
+    /// Draws a screen polygon on a canvas that holds the rows from `top` on of a picture
+    /// `height` rows high (all of it, or a band).
+    fn raster(&self, canvas: &mut Canvas, mut depth: Option<&mut [i32]>, poly: &ScreenPoly, top: i64, height: usize) {
+        let (rv, n) = (&poly.rv, poly.n);
         if self.flags & WIREFRAME != 0 {
             for k in 0..n {
-                if edges[k] {
-                    raster::line(canvas, depth.as_deref_mut(), &rv[k], &rv[(k + 1) % n]);
+                if poly.edges[k] {
+                    raster::line(canvas, depth.as_deref_mut(), &rv[k], &rv[(k + 1) % n], top, height);
                 }
             }
         } else {
             for k in 1..n - 1 {
-                raster::fill(canvas, depth.as_deref_mut(), &[rv[0], rv[k], rv[k + 1]], self.tex);
+                raster::fill(canvas, depth.as_deref_mut(), &[rv[0], rv[k], rv[k + 1]], self.tex, top);
             }
         }
-        true
     }
+}
+
+/// A triangle on the screen after clipping: a convex polygon of `n` corners; `edges` says which
+/// sides are the triangle's own (drawn in wireframe) rather than made by clipping.
+struct ScreenPoly {
+    rv: [Rv; clip::MAX_POLY],
+    edges: [bool; clip::MAX_POLY],
+    n: usize,
+}
+
+/// The pixel rows a polygon (or triangle) with these screen corners can touch: lines and fills
+/// together, a little more than either (28.4 sub-pixels; clamped as the rasterisers clamp).
+fn rows_of(rv: &[Rv]) -> (i64, i64) {
+    let y = |r: &Rv| r.y.clamp(-raster::COORD_MAX, raster::COORD_MAX) as i64;
+    let lo = rv.iter().map(y).min().unwrap_or(0);
+    let hi = rv.iter().map(y).max().unwrap_or(0);
+    (lo.div_euclid(16) - 1, hi.div_euclid(16) + 1)
 }
 
 impl Cv {
@@ -631,17 +707,43 @@ impl Renderer {
         }
         let ctx = self.ctx(w, h, flags, xf.scale < 0, tex);
         let x = self.xf(&ctx, xf);
-        for (i, v) in verts.iter().enumerate() {
-            let normal = if computed {
-                Some(self.normals[i].normal)
-            } else if smooth {
-                Some(v.normal)
-            } else {
-                None
-            };
-            self.cache[i] = ctx.vertex(&x, v, normal);
+        let normals = &self.normals[..];
+        let transform = |first: usize, out: &mut [Xv]| {
+            for (k, slot) in out.iter_mut().enumerate() {
+                let (i, v) = (first + k, &verts[first + k]);
+                let normal = if computed {
+                    Some(normals[i].normal)
+                } else if smooth {
+                    Some(v.normal)
+                } else {
+                    None
+                };
+                *slot = ctx.vertex(&x, v, normal);
+            }
+        };
+        match parallel().filter(|_| verts.len() >= MIN_PARALLEL_VERTICES) {
+            Some((cpus, run)) => {
+                // In parts of the cache, one per CPU and a few more.
+                let parts = (cpus * 2).min(MAX_BANDS);
+                let per = verts.len().div_ceil(parts);
+                let cache = Shared(self.cache.as_mut_ptr());
+                let part = |p: usize| {
+                    let first = (p * per).min(verts.len());
+                    let n = per.min(verts.len() - first);
+                    // Each part writes only its own entries.
+                    transform(first, unsafe { core::slice::from_raw_parts_mut(cache.get().add(first), n) });
+                };
+                run(parts, &part);
+            }
+            None => transform(0, &mut self.cache[..verts.len()]),
         }
         let count = mesh.indices.map_or(verts.len(), |i| i.len()) / 3;
+        if let Some((cpus, run)) = parallel() {
+            let bands = (cpus * 2).min(MAX_BANDS).min(h / MIN_BAND_ROWS);
+            if bands > 1 && count >= MIN_PARALLEL_TRIANGLES {
+                return Ok(self.draw_bands(canvas, mesh, &ctx, count, bands, run));
+            }
+        }
         let depth = &mut self.depth[..w * h];
         let mut drawn = 0;
         for t in 0..count {
@@ -652,6 +754,58 @@ impl Renderer {
             }
         }
         Ok(drawn)
+    }
+
+    /// `draw_mesh`'s triangles, the transformed vertices in `cache`, drawn by several CPUs at
+    /// once: the picture is cut into `bands` bands of rows, and each band draws every triangle
+    /// that reaches into it, into its own rows only. Each pixel sees the same triangles in the
+    /// same order as when drawn by one CPU, so the picture is exactly the same.
+    fn draw_bands(&mut self, canvas: &mut Canvas, mesh: &Mesh, ctx: &Ctx, count: usize, bands: usize, run: ParallelFor) -> u32 {
+        let (w, h, pitch) = (canvas.width(), canvas.height(), canvas.pitch());
+        let pixels = Shared(canvas.pixels_mut().as_mut_ptr());
+        let depth = Shared(self.depth.as_mut_ptr());
+        let cache = &self.cache[..];
+        let band_top = |b: usize| b * h / bands;
+        let drawn = AtomicU32::new(0);
+        let band = |b: usize| {
+            let (top, end) = (band_top(b), band_top(b + 1));
+            let rows = end - top;
+            // This band's rows of the canvas and of the depth buffer: no other band touches them.
+            let (px, dp) = unsafe {
+                (
+                    core::slice::from_raw_parts_mut(pixels.get().add(top * pitch), (rows - 1) * pitch + w),
+                    core::slice::from_raw_parts_mut(depth.get().add(top * w), rows * w),
+                )
+            };
+            let Some(mut c) = Canvas::new(px, w, rows, pitch) else { return };
+            let mut d = Some(dp);
+            let (top_i, end_i) = (top as i64, end as i64);
+            let mut mine = 0;
+            for t in 0..count {
+                let idx = [0, 1, 2].map(|k| mesh.indices.map_or(3 * t + k, |i| i[3 * t + k] as usize));
+                let tri = idx.map(|i| &cache[i]);
+                // A triangle is counted by the band holding its top row (the first or the last
+                // band when that is off the picture).
+                let counts = |(lo, _): (i64, i64)| (top..end).contains(&(lo.clamp(0, h as i64 - 1) as usize));
+                if tri.iter().all(|v| v.oc == 0) {
+                    let r = rows_of(&[tri[0].r, tri[1].r, tri[2].r]);
+                    if (r.1 < top_i || r.0 >= end_i) && !counts(r) {
+                        continue;
+                    }
+                }
+                let Some(poly) = ctx.setup(tri) else { continue };
+                let r = rows_of(&poly.rv[..poly.n]);
+                if counts(r) {
+                    mine += 1;
+                }
+                if r.1 >= top_i && r.0 < end_i {
+                    ctx.raster(&mut c, d.as_deref_mut(), &poly, top_i, h);
+                }
+            }
+            drawn.fetch_add(mine, Ordering::Relaxed);
+        };
+        run(bands, &band);
+        drawn.load(Ordering::Relaxed)
     }
 
     /// Draws one triangle given in world space (`.vex` `g3d_triangle`). The flags as for
@@ -707,7 +861,7 @@ impl Renderer {
         } else {
             None
         };
-        Ok(raster::fill(canvas, depth, &rv, tex))
+        Ok(raster::fill(canvas, depth, &rv, tex, 0))
     }
 }
 

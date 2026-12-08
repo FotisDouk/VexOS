@@ -474,3 +474,72 @@ fn same_scene_same_pixels() {
     };
     assert_eq!(draw(), draw());
 }
+
+static THREAD_RUNS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Runs the jobs on threads, as the kernel runs them on CPUs.
+fn on_threads(n: usize, job: &(dyn Fn(usize) + Sync)) {
+    THREAD_RUNS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    std::thread::scope(|s| {
+        for i in 0..n {
+            s.spawn(move || job(i));
+        }
+    });
+}
+
+#[test]
+fn bands_draw_the_same_picture() {
+    // Scenes: (mesh, transform, flags, textured), drawn by one CPU, then in bands on 4 "CPUs".
+    let mut rng = Lcg(77);
+    let torus = shapes::torus(ONE, ONE / 3, 40, 24, 0x40C080).unwrap();
+    let sphere = shapes::sphere(ONE, 24, 32, 0xC08040).unwrap();
+    // over 4096 vertices: they are transformed in parts too
+    let big = shapes::sphere(ONE, 70, 90, 0x80C0F0).unwrap();
+    assert!(big.0.len() > 4096);
+    let (cv, ci) = shapes::cube([R, G, B, W, 0x808080, 0x404040]);
+    let cube = (cv.to_vec(), ci.to_vec());
+    let mut random = (Vec::new(), Vec::new());
+    for i in 0..600 {
+        let wild = i % 7 == 0;
+        let c = |rng: &mut Lcg| if wild { rng.wild(1 << 20) } else { rng.range(-3 * ONE, 3 * ONE) };
+        random.0.push(Vertex::new(Vec3::new(c(&mut rng), c(&mut rng), c(&mut rng)), rng.next() & 0xFF_FFFF));
+    }
+    random.1 = (0..1500).map(|_| rng.range(0, 599) as u32).collect();
+    let tex = shapes::checkerboard(16, 4, R, B).unwrap();
+    let turn = Transform { rot: Vec3::new(ONE / 7, ONE / 5, ONE / 11), ..Transform::IDENTITY };
+    // near enough that the near plane cuts it
+    let close = Transform { pos: Vec3::new(0, 0, -ONE * 4 + ONE / 2), ..turn };
+    let scenes: [(&(Vec<Vertex>, Vec<u32>), Transform, u32, bool); 9] = [
+        (&big, turn, SMOOTH, false),
+        (&torus, turn, SMOOTH, false),
+        (&torus, turn, WIREFRAME, false),
+        (&sphere, turn, 0, false),
+        (&sphere, close, SMOOTH | NO_CULL, false),
+        (&cube, turn, 0, true),
+        (&cube, close, NO_CULL, true),
+        (&random, Transform::IDENTITY, NO_CULL, false),
+        (&random, turn, WIREFRAME | NO_CULL, false),
+    ];
+    let draw = |(mesh, xf, flags, textured): &(&(Vec<Vertex>, Vec<u32>), Transform, u32, bool), w, h| {
+        let mut r = Renderer::new();
+        let mut buf = Buf::new(w, h, w + 3);
+        let t = textured.then(|| Texture::new(tex.view(), true).unwrap());
+        let n = r
+            .draw_mesh(&mut buf.canvas(), &Mesh { vertices: &mesh.0, indices: Some(&mesh.1) }, xf, *flags, t.as_ref())
+            .unwrap();
+        (n, buf.v, r.depth().to_vec())
+    };
+    let sizes = [(97, 83), (160, 120), (33, 200)];
+    let one: Vec<_> = scenes.iter().flat_map(|s| sizes.map(|(w, h)| draw(s, w, h))).collect();
+    g3d::set_parallel(4, on_threads);
+    let banded: Vec<_> = scenes.iter().flat_map(|s| sizes.map(|(w, h)| draw(s, w, h))).collect();
+    g3d::set_parallel(1, on_threads);
+    // (each draw but the cube's 12 triangles shares out its triangles)
+    assert!(THREAD_RUNS.load(core::sync::atomic::Ordering::Relaxed) >= (scenes.len() - 2) * sizes.len());
+    for (i, (a, b)) in one.iter().zip(&banded).enumerate() {
+        assert_eq!(a.0, b.0, "scene {} size {}: triangles drawn", i / 3, i % 3);
+        assert!(a.1 == b.1, "scene {} size {}: pixels", i / 3, i % 3);
+        assert!(a.2 == b.2, "scene {} size {}: depth", i / 3, i % 3);
+        assert!(a.0 > 0, "scene {} size {} draws something", i / 3, i % 3);
+    }
+}
