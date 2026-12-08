@@ -32,7 +32,8 @@ while an edge is dragged with the mouse, only once you let go or hold the
 pointer still for half a second. The scene is lit by one light from the
 upper left, plus a little light everywhere. Its colours are the theme's
 accent and the 3D Demo icon colour (commands/screen.txt, accent and
-icon.3d); the background is the editors' background. 'theme' changes are drawn at once.
+icon.3d); the background is the editors' background. 'theme' changes are
+drawn at once.
   1  cube       6 faces in three colours; flat shading
   2  pyramid    4 sides and a base; flat
   3  torus      a ring of 600 triangles; smooth
