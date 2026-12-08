@@ -373,7 +373,22 @@ pub(super) fn cmd_df(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult 
     if !a.pos.is_empty() {
         return Err(CmdError::Usage);
     }
-    let (total, used) = fs::with(|fs| Ok(fs.usage()))?;
+    if a.has('g') {
+        writeln!(out, "Growing the file system to the whole disk (files in the way move)...")?;
+        let (before, after) = fs::with(|fs| {
+            let before = fs.total_sectors();
+            Ok((before, fs.grow(u64::MAX)?))
+        })?;
+        if after == before {
+            writeln!(out, "It already covers the whole disk ({} MiB).", after / 2048)?;
+        } else {
+            writeln!(out, "Done: {} MiB, was {} MiB.", after / 2048, before / 2048)?;
+        }
+    }
+    let (total, used, largest, disk) = fs::with(|fs| {
+        let (total, used) = fs.usage();
+        Ok((total, used, fs.largest_free_run(), fs.device().sector_count()))
+    })?;
     let kib = |sectors: u32| sectors / 2;
     writeln!(out, "Disk:  {}", fs::driver().unwrap_or_default())?;
     writeln!(
@@ -383,6 +398,11 @@ pub(super) fn cmd_df(_: &mut Shell, a: &Args, out: &mut dyn Write) -> CmdResult 
         kib(used),
         kib(total - used)
     )?;
+    writeln!(out, "Largest file that fits now: {} KiB", kib(largest))?;
+    let unused = disk.min(u32::MAX as u64).saturating_sub(total as u64);
+    if unused >= 2048 {
+        writeln!(out, "The disk has {} MiB more that the file system does not use: 'df -g' adds it.", unused / 2048)?;
+    }
     Ok(())
 }
 

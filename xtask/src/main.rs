@@ -31,21 +31,43 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
     let fresh = args.iter().any(|a| a == "--fresh");
     args.retain(|a| a != "--fresh");
+    // `--size N` (MiB, or with a G suffix): grow build/os.img to N, keeping its files.
+    let mut size_mib = None;
+    if let Some(i) = args.iter().position(|a| a == "--size" || a.starts_with("--size=")) {
+        let value = match args[i].strip_prefix("--size=") {
+            Some(v) => v.to_string(),
+            None if i + 1 < args.len() => args.remove(i + 1),
+            None => String::new(),
+        };
+        args.remove(i);
+        let parsed = match value.strip_suffix(['G', 'g']) {
+            Some(g) => g.parse::<u64>().ok().map(|g| g * 1024),
+            None => value.trim_end_matches(['M', 'm']).parse::<u64>().ok(),
+        };
+        match parsed {
+            Some(n) if n >= 64 && n <= 2 * 1024 * 1024 => size_mib = Some(n),
+            _ => {
+                eprintln!("error: --size wants a size from 64 (MiB) to 2048G, e.g. --size 1G");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let (cmd, rest) = match args.split_first() {
         Some((cmd, rest)) => (cmd.as_str(), rest),
         None => ("help", &[][..]),
     };
     let result = match cmd {
-        "build" => build(Kind::Normal, fresh).map(|_| ()),
-        "run" => build(Kind::Normal, fresh).and_then(|image| run(&image, rest)),
-        "test" => host_tests().and_then(|_| build(Kind::Test, true)).and_then(|image| {
+        "build" => build(Kind::Normal, fresh, size_mib).map(|_| ()),
+        "run" => build(Kind::Normal, fresh, size_mib).and_then(|image| run(&image, rest)),
+        "test" => host_tests().and_then(|_| build(Kind::Test, true, None)).and_then(|image| {
             let saved = saved_image(&image)?;
             test(&image, rest, "serial.log", "Boot test", true)?;
             test(&saved, rest, "serial-saved.log", "Boot test with saved settings", false)
         }),
         _ => {
-            eprintln!("usage: cargo xtask <build | run [qemu args] | test [qemu args]> [--fresh]");
+            eprintln!("usage: cargo xtask <build | run [qemu args] | test [qemu args]> [--fresh] [--size N]");
             eprintln!("  --fresh: reformat build/os.img instead of keeping the files saved on it");
+            eprintln!("  --size N: make build/os.img N MiB (or NG) big, keeping its files; it never shrinks");
             return ExitCode::FAILURE;
         }
     };
@@ -89,7 +111,7 @@ fn host_tests() -> Result {
 
 const HOST_TESTED: &[&str] = &["kfs", "vasm", "bmp", "gfx"];
 
-fn build(kind: Kind, fresh: bool) -> Result<PathBuf> {
+fn build(kind: Kind, fresh: bool, size_mib: Option<u64>) -> Result<PathBuf> {
     let root = root();
     let out = build_dir();
     fs::create_dir_all(&out).map_err(|e| format!("creating {}: {e}", out.display()))?;
@@ -130,6 +152,13 @@ fn build(kind: Kind, fresh: bool) -> Result<PathBuf> {
         Kind::Test => "os-test.img",
     });
     let (mut disk, kept) = open_or_format(&image_path, fresh)?;
+    if let Some(mib) = size_mib {
+        let sectors = (mib * 1024 * 1024 / SECTOR as u64) as usize;
+        if sectors * SECTOR > disk.device().data.len() {
+            disk.device().data.resize(sectors * SECTOR, 0);
+            disk.grow(u64::MAX).map_err(fs_err("growing the file system"))?;
+        }
+    }
     install(&mut disk, &boot, &kernel)?;
     let image = disk.into_device().data;
     fs::write(&image_path, &image).map_err(|e| format!("writing {}: {e}", image_path.display()))?;
@@ -149,7 +178,9 @@ type Disk = kfs::Fs<kfs::MemDisk>;
 fn open_or_format(path: &Path, fresh: bool) -> Result<(Disk, bool)> {
     if !fresh {
         if let Ok(data) = fs::read(path) {
-            if data.len() == IMAGE_SECTORS * SECTOR {
+            // Any size from the standard one up: an image grown with --size or 'df -g' keeps its
+            // files too.
+            if data.len() >= IMAGE_SECTORS * SECTOR && data.len() % SECTOR == 0 {
                 if let Ok(disk) = kfs::Fs::mount(kfs::MemDisk { data }) {
                     return Ok((disk, true));
                 }
@@ -218,7 +249,10 @@ fn saved_image(image: &Path) -> Result<PathBuf> {
     let mut written = Vec::new();
     overlay(&mut disk, &root().join(SAVED_DIR), "/", &mut written)?;
     let path = build_dir().join("os-test-saved.img");
-    fs::write(&path, &disk.into_device().data).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    // 32 MiB more disk than file system, for the boot test's 'df -g'.
+    let mut data = disk.into_device().data;
+    data.resize(data.len() + 32 * 1024 * 1024, 0);
+    fs::write(&path, &data).map_err(|e| format!("writing {}: {e}", path.display()))?;
     println!("Built {} (the test image plus {})", path.display(), written.join(", "));
     Ok(path)
 }

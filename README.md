@@ -20,6 +20,8 @@ cargo xtask build    # only build the image
 
 On Windows, `build.bat` does the same (`build.bat`, `build.bat test`, ...).
 
+`build/os.img` keeps the files saved on it from one build to the next. It is 64 MiB; `--size` makes it bigger, keeping its files (`cargo xtask run --size 4G`, from 64 MiB up to 2 TiB; it never shrinks). Inside VexOS, `df -g` does the same for a disk that is bigger than its file system, such as a USB stick the image was written to.
+
 `cargo xtask test` builds a separate image, `build/os-test.img`, which exits QEMU with a pass/fail code when the kernel's self-tests finish. It boots it twice: fresh, and with the saved settings in `xtask/saved/` (`build/os-test-saved.img`). Use `build/os.img` for everything else.
 
 ## Running on a real PC

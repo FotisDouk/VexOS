@@ -134,12 +134,17 @@ boot area or the kernel the bootloader loads.
 
 df                                                         disk usage
 -------------------------------------------------------------------
-  df
+  df [-g]
 The disk driver in use, and the size, used and free space in KiB
 (1 KiB = 1024 bytes = 2 sectors). Used space includes the boot area, the
 superblock and the allocation bitmap. Because every file must be one
 contiguous run of sectors, a large write can fail with "not enough free
-space" even when df shows enough free space in total.
+space" even when df shows enough free space in total; "Largest file
+that fits now" is the biggest file a write can make at this moment.
+If the disk is bigger than its file system (an enlarged disk image, or
+a copy onto a bigger disk), df says how many MiB more it has.
+  -g, --grow    first make the file system cover the whole disk,
+                keeping every file (see disk.txt, "Bigger disks")
 
 format                                  erase every file but two
 -------------------------------------------------------------------

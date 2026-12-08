@@ -440,7 +440,8 @@ const COMMANDS: &[Command] = &[
         opt!('v', "verbose", "name each copy"),
     ]),
     cmd(F, "info", &[], "<path...>", "show type, size and location on disk", cmd_info),
-    cmd(F, "df", &[], "", "show disk usage", cmd_df),
+    cmd(F, "df", &[], "", "show disk usage", cmd_df)
+        .opts(&[opt!('g', "grow", "make the file system cover the whole disk")]),
     cmd(F, "format", &[], "", "erase all files except the bootloader and kernel", cmd_format)
         .opts(&[opt!('f', "force", "do not ask")]),
     cmd(P, "asm", &[], "<file.asm> [out.vex]", "assemble a program into a .vex executable", cmd_asm).opts(&[

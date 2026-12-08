@@ -16,7 +16,10 @@ Layout
   LBA 18 ...    the allocation bitmap, as many sectors as needed
   after that    data: directories and files
 On the standard 64 MiB disk (131072 sectors) the bitmap is 32 sectors
-(LBA 18-49) and data starts at LBA 50.
+(LBA 18-49) and data starts at LBA 50. KFS can cover a disk of up to
+2 TiB (2^32 sectors); a file can be up to 4 GiB (4294967295 bytes).
+The whole bitmap is kept in memory: 1 byte for every 4 KiB of disk
+(256 KiB of memory for a 1 GiB disk).
 
 The superblock (LBA 17)
 -----------------------
@@ -78,6 +81,22 @@ the version or the layout fields are wrong, the disk counts as not
 formatted and file commands fail with "no KFS file system on this disk".
 'format' writes a new superblock, bitmap and root directory, and keeps
 only the boot area and the kernel (see commands/files.txt).
+
+Bigger disks
+------------
+A KFS made on a smaller disk (or on a disk image that was enlarged)
+covers only its first part; 'df' then says how much more the disk has.
+'df -g' grows the file system over the whole disk, keeping every file:
+  1. the bitmap needs more sectors; they are the ones right after it
+  2. every file and directory that is there is copied to free space,
+     and its directory entry is pointed at the copy (directories after
+     the files in them, the kernel pointer updated too)
+  3. the new bitmap and then the new superblock are written
+If there is no room to move what is in the way, nothing changes and
+the command fails with "not enough free space". After writing the
+64 MiB image to a USB stick or a hard disk, 'df -g' makes the whole
+stick or disk usable. A disk image can also be made bigger when it is
+built, on the PC that builds it: 'cargo xtask run --size 1G'.
 
 Changing KFS by hand
 --------------------

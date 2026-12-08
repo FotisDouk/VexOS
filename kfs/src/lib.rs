@@ -505,8 +505,11 @@ impl<D: BlockDevice> Fs<D> {
 
     /// (total sectors, used sectors).
     pub fn usage(&self) -> (u32, u32) {
-        let used = (0..self.sb.total_sectors).filter(|&s| self.is_used(s)).count() as u32;
-        (self.sb.total_sectors, used)
+        let total = self.sb.total_sectors;
+        let whole = total / 8;
+        let mut used: u32 = self.bitmap[..whole as usize].iter().map(|b| b.count_ones()).sum();
+        used += (whole * 8..total).filter(|&s| self.is_used(s)).count() as u32;
+        (total, used)
     }
 
     /// The longest run of free sectors. A file is one extent, and `write` allocates the new
@@ -514,15 +517,40 @@ impl<D: BlockDevice> Fs<D> {
     /// (a directory that has to grow may need a little more).
     pub fn largest_free_run(&self) -> u32 {
         let (mut best, mut run) = (0, 0);
-        for s in self.sb.data_lba..self.sb.total_sectors {
+        let total = self.sb.total_sectors;
+        let mut s = self.sb.data_lba;
+        while s < total {
+            // Whole bytes at once where the bitmap is all used or all free.
+            if s % 8 == 0 && s + 8 <= total {
+                match self.bitmap[s as usize / 8] {
+                    0xFF => {
+                        run = 0;
+                        s += 8;
+                        continue;
+                    }
+                    0 => {
+                        run += 8;
+                        best = best.max(run);
+                        s += 8;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if self.is_used(s) {
                 run = 0;
             } else {
                 run += 1;
                 best = best.max(run);
             }
+            s += 1;
         }
         best
+    }
+
+    /// The disk's size as the file system covers it, in sectors.
+    pub fn total_sectors(&self) -> u32 {
+        self.sb.total_sectors
     }
 
     /// Where stage2 will load the kernel from (empty if `/system/kernel.sys` is missing).
@@ -553,9 +581,28 @@ impl<D: BlockDevice> Fs<D> {
         if count == 0 {
             return Ok(0);
         }
+        let total = self.sb.total_sectors;
         let mut run_start = self.sb.data_lba;
         let mut run_len = 0;
-        for s in self.sb.data_lba..self.sb.total_sectors {
+        let mut s = self.sb.data_lba;
+        while s < total {
+            // Whole bytes at once where the bitmap is all used or all free.
+            if s % 8 == 0 && s + 8 <= total {
+                match self.bitmap[s as usize / 8] {
+                    0xFF => {
+                        s += 8;
+                        run_len = 0;
+                        run_start = s;
+                        continue;
+                    }
+                    0 if run_len + 8 < count => {
+                        run_len += 8;
+                        s += 8;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if self.is_used(s) {
                 run_len = 0;
                 run_start = s + 1;
@@ -566,6 +613,7 @@ impl<D: BlockDevice> Fs<D> {
                     return Ok(run_start);
                 }
             }
+            s += 1;
         }
         Err(Error::NoSpace)
     }
@@ -577,15 +625,144 @@ impl<D: BlockDevice> Fs<D> {
     }
 
     fn flush(&mut self) -> Result<()> {
-        for i in 0..self.dirty.len() {
-            if self.dirty[i] {
-                let bytes = &self.bitmap[i * SECTOR..(i + 1) * SECTOR];
-                self.dev.write((BITMAP_LBA as usize + i) as u64, bytes)?;
-                self.dirty[i] = false;
+        // Runs of changed bitmap sectors, each in one write (at most 1 MiB).
+        let mut i = 0;
+        while i < self.dirty.len() {
+            if !self.dirty[i] {
+                i += 1;
+                continue;
             }
+            let mut end = i + 1;
+            while end < self.dirty.len() && self.dirty[end] && end - i < 2048 {
+                end += 1;
+            }
+            let bytes = &self.bitmap[i * SECTOR..end * SECTOR];
+            self.dev.write((BITMAP_LBA as usize + i) as u64, bytes)?;
+            self.dirty[i..end].fill(false);
+            i = end;
         }
         let block = self.sb.encode();
         self.dev.write(SUPERBLOCK_LBA as u64, &block)
+    }
+
+    /// Makes the file system cover `sectors` sectors of the disk (up to the disk's size and 2 TiB),
+    /// keeping every file. The allocation bitmap grows into the sectors after it; whatever was
+    /// there moves first, directories after the files in them. Returns the new size; a disk no
+    /// bigger than the file system changes nothing.
+    pub fn grow(&mut self, sectors: u64) -> Result<u32> {
+        let total = sectors.min(self.dev.sector_count()).min(u32::MAX as u64) as u32;
+        let old_total = self.sb.total_sectors;
+        if total <= old_total {
+            return Ok(old_total);
+        }
+        let bitmap_sectors = sectors_for((total as usize).div_ceil(8));
+        let data_lba = BITMAP_LBA + bitmap_sectors;
+        let old_data = self.sb.data_lba;
+        if total < data_lba + 8 {
+            return Err(Error::NoSpace);
+        }
+        let mut bitmap = Vec::new();
+        bitmap.try_reserve_exact(bitmap_sectors as usize * SECTOR).map_err(|_| Error::NoSpace)?;
+        bitmap.resize(bitmap_sectors as usize * SECTOR, 0u8);
+        bitmap[..self.bitmap.len()].copy_from_slice(&self.bitmap);
+        // The old bitmap marked everything past the old end used; the new sectors are free.
+        let mut s = old_total;
+        while s < self.bitmap.len() as u32 * 8 {
+            bitmap[s as usize / 8] &= !(1 << (s % 8));
+            s += 1;
+        }
+        for s in total..bitmap_sectors * SECTOR as u32 * 8 {
+            bitmap[s as usize / 8] |= 1 << (s % 8);
+        }
+        let old_bitmap = core::mem::replace(&mut self.bitmap, bitmap);
+        let old_dirty = core::mem::replace(&mut self.dirty, vec![false; bitmap_sectors as usize]);
+        let old_sb = self.sb;
+        self.sb.total_sectors = total;
+        // New homes are found from the new data area on; the area the bitmap takes is in use.
+        self.sb.data_lba = data_lba;
+        self.mark(old_data, data_lba - old_data, true);
+        let overlaps = |e: Extent| e.sectors > 0 && !e.is_boot_area() && e.start < data_lba && e.start + e.sectors > old_data;
+
+        // 1. Find a home for everything that has to move, in memory only: if one does not fit,
+        //    nothing on the disk has changed.
+        let mut sizes = Vec::new();
+        let planned = self.walk(self.root_node(), &mut |_, node| {
+            if overlaps(node.entry.extent) {
+                sizes.push(node.entry.extent.sectors);
+            }
+            Ok(())
+        });
+        let mut homes = Vec::new();
+        let planned = planned.and_then(|_| {
+            for &n in &sizes {
+                homes.push(self.alloc(n)?);
+            }
+            Ok(())
+        });
+        if let Err(e) = planned {
+            self.bitmap = old_bitmap;
+            self.dirty = old_dirty;
+            self.sb = old_sb;
+            return Err(e);
+        }
+
+        // 2. Copy each, then point its entry at the copy; directories after their contents.
+        let mut next = homes.into_iter();
+        self.walk(self.root_node(), &mut |fs, node| {
+            let e = node.entry.extent;
+            if !overlaps(e) {
+                return Ok(());
+            }
+            let start = next.next().ok_or(Error::Io)?;
+            fs.copy_sectors(e.start, start, e.sectors)?;
+            let mut moved = node.entry;
+            moved.extent.start = start;
+            fs.store(node.slot, Some(moved))?;
+            // What the old extent had outside the bitmap's new area is free again.
+            for s in e.start..e.start + e.sectors {
+                if s < old_data || s >= data_lba {
+                    fs.mark(s, 1, false);
+                }
+            }
+            Ok(())
+        })?;
+        self.sb.bitmap_sectors = bitmap_sectors;
+        self.dirty.iter_mut().for_each(|d| *d = true);
+        self.finish()?;
+        Ok(total)
+    }
+
+    /// Calls `act` for every node under `dir`, the contents of each directory before the
+    /// directory itself, and last for `dir`. A child's entry lives in its directory's extent,
+    /// so `act` may rewrite it (`store`) without changing where the directory is.
+    fn walk(&mut self, dir: Node, act: &mut dyn FnMut(&mut Self, Node) -> Result<()>) -> Result<()> {
+        let extent = dir.entry.extent;
+        for (index, entry) in self.dir_entries(extent)?.into_iter().enumerate() {
+            if entry.kind == KIND_FREE {
+                continue;
+            }
+            let node = Node { slot: Slot::Entry { dir: extent, index }, entry };
+            if entry.kind == KIND_DIR {
+                self.walk(node, act)?;
+            } else {
+                act(self, node)?;
+            }
+        }
+        act(self, dir)
+    }
+
+    fn copy_sectors(&mut self, from: u32, to: u32, sectors: u32) -> Result<()> {
+        const CHUNK: u32 = 2048;
+        let mut buf = vec![0u8; CHUNK.min(sectors) as usize * SECTOR];
+        let mut done = 0;
+        while done < sectors {
+            let n = CHUNK.min(sectors - done);
+            let part = &mut buf[..n as usize * SECTOR];
+            self.dev.read((from + done) as u64, part)?;
+            self.dev.write((to + done) as u64, part)?;
+            done += n;
+        }
+        Ok(())
     }
 
     // ---- low-level node access ----

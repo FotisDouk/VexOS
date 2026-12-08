@@ -241,3 +241,106 @@ fn largest_free_run_is_the_largest_file_that_fits() {
     fs.write("/c.raw", &vec![6u8; free_now * SECTOR]).unwrap();
     assert_eq!(fs.read("/c.raw").unwrap().len(), free_now * SECTOR);
 }
+
+/// A file system made on the first `small` sectors of a bigger disk, with files in the sectors
+/// right after its bitmap (where a bigger bitmap must go), a nested directory, a kernel and a
+/// boot area.
+fn small_fs_on_big_disk(small: usize, big: usize) -> Fs<MemDisk> {
+    let mut disk = MemDisk::new(big);
+    disk.data.truncate(small * SECTOR);
+    let mut fs = Fs::format(disk).unwrap();
+    fs.mkdir("/system").unwrap();
+    fs.write(BOOT_PATH, &[0xB0; 1024]).unwrap();
+    fs.write(KERNEL_PATH, &[0x4B; 3000]).unwrap();
+    fs.mkdir("/a").unwrap();
+    fs.mkdir("/a/b").unwrap();
+    for i in 0..40 {
+        let data: Vec<u8> = (0..(i * 37 + 5)).map(|x| (x * 7 + i) as u8).collect();
+        fs.write(&alloc::format!("/a/b/f{i}.raw"), &data).unwrap();
+    }
+    fs.write("/big.raw", &vec![0xA5; 200 * SECTOR]).unwrap();
+    let mut disk = fs.into_device();
+    disk.data.resize(big * SECTOR, 0);
+    Fs::mount(disk).unwrap()
+}
+
+fn contents(fs: &mut Fs<MemDisk>) -> Vec<(String, Vec<u8>)> {
+    let mut all = Vec::new();
+    let mut dirs = vec![String::from("/")];
+    while let Some(dir) = dirs.pop() {
+        for info in fs.read_dir(&dir).unwrap() {
+            let path = if dir == "/" { alloc::format!("/{}", info.name) } else { alloc::format!("{dir}/{}", info.name) };
+            if info.is_dir {
+                dirs.push(path);
+            } else {
+                let data = fs.read(&path).unwrap();
+                all.push((path, data));
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn grow_keeps_every_file() {
+    // 2 MiB grown to 64 MiB: the bitmap goes from 1 sector to 32, over the first files.
+    let mut fs = small_fs_on_big_disk(4096, 131072);
+    let before = contents(&mut fs);
+    let (_, used_before) = fs.usage();
+    assert_eq!(fs.grow(u64::MAX), Ok(131072));
+    assert_eq!(fs.total_sectors(), 131072);
+    assert_eq!(contents(&mut fs), before);
+    // The 31 extra bitmap sectors are used now; nothing else was lost or leaked.
+    let (total, used) = fs.usage();
+    assert_eq!((total, used), (131072, used_before + 31));
+    // The kernel pointer follows the kernel, and it all survives a remount.
+    let kernel = fs.kernel_extent();
+    assert_eq!(fs.read(KERNEL_PATH).unwrap(), vec![0x4B; 3000]);
+    assert!(kernel.start >= BITMAP_LBA + 32);
+    let mut fs = Fs::mount(fs.into_device()).unwrap();
+    assert_eq!(contents(&mut fs), before);
+    assert_eq!(fs.kernel_extent(), kernel);
+    // The new space is usable: a file bigger than the old disk.
+    fs.write("/huge.raw", &vec![1; 8 * 1024 * 1024]).unwrap();
+    assert_eq!(fs.read("/huge.raw").unwrap().len(), 8 * 1024 * 1024);
+    // Growing to the same size again changes nothing.
+    assert_eq!(fs.grow(u64::MAX), Ok(131072));
+}
+
+#[test]
+fn grow_by_a_little_on_a_full_disk() {
+    // A full 4096-sector disk grown to 4200: the bitmap needs a second sector, where the root
+    // directory is; it moves into the new space, and everything is still there.
+    let mut disk = MemDisk::new(4200);
+    disk.data.truncate(4096 * SECTOR);
+    let mut fs = Fs::format(disk).unwrap();
+    fs.write("/a.txt", b"hello").unwrap();
+    fs.write("/fill.raw", &vec![9; fs.largest_free_run() as usize * SECTOR]).unwrap();
+    let mut disk = fs.into_device();
+    disk.data.resize(4200 * SECTOR, 0);
+    let mut fs = Fs::mount(disk).unwrap();
+    let before = contents(&mut fs);
+    assert_eq!(fs.grow(u64::MAX), Ok(4200));
+    assert_eq!(contents(&mut fs), before);
+    let mut fs = Fs::mount(fs.into_device()).unwrap();
+    assert_eq!(contents(&mut fs), before);
+    // The new 104 sectors, less the one the root directory moved to.
+    assert_eq!(fs.largest_free_run(), 4200 - 4096 - 1);
+}
+
+#[test]
+fn allocation_skips_whole_bytes() {
+    // Allocation and the free-run count agree with a sector-by-sector look on a patchy bitmap.
+    let mut fs = fresh();
+    for i in 0..30 {
+        fs.write(&alloc::format!("/f{i}"), &vec![i as u8; (i % 7 + 1) * 3 * SECTOR + 1]).unwrap();
+    }
+    for i in (0..30).step_by(3) {
+        fs.remove(&alloc::format!("/f{i}"), false).unwrap();
+    }
+    let run = fs.largest_free_run();
+    fs.write("/run", &vec![5; run as usize * SECTOR]).unwrap();
+    assert_eq!(fs.read("/run").unwrap().len(), run as usize * SECTOR);
+    assert_eq!(fs.write("/more", &vec![5; (fs.largest_free_run() as usize + 1) * SECTOR]), Err(Error::NoSpace));
+}

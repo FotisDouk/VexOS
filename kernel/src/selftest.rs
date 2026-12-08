@@ -2504,6 +2504,19 @@ fn file_commands() {
     assert!(listing.contains("text") && listing.contains("renamed.txt"), "ls output: {listing}");
     let info = run("info /system/kernel.sys");
     assert!(info.contains("kernel the bootloader loads"), "info output: {info}");
+    // df: on the saved-settings boot the disk is bigger than its file system, and 'df -g'
+    // grows it in place (files that are in the way move); otherwise there is nothing to add.
+    let df = run("df");
+    assert!(df.contains("Largest file that fits now"), "df output: {df}");
+    let grown = run("df -g");
+    if df.contains("'df -g' adds it") {
+        assert!(grown.contains("Done: 96 MiB, was 64 MiB."), "df -g output: {grown}");
+        assert!(fs::with(|fs| fs.read(kfs::KERNEL_PATH)).is_ok_and(|k| !k.is_empty()), "kernel lost");
+    } else {
+        assert!(grown.contains("already covers"), "df -g output: {grown}");
+    }
+    assert!(!run("df").contains("'df -g'"), "df still sees room after 'df -g'");
+    assert_eq!(run("rd /st-note.txt"), "line one\n    line two\n");
     // A script runs by name, found in /programs.
     assert_eq!(run("st-hello"), "hello from a script\n");
     assert_eq!(run("st-hello.v"), "hello from a script\n");
